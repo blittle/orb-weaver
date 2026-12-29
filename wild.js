@@ -75,9 +75,9 @@ void main(){ float near=exp(-length(uSun-w)*.5), curl=how.z; vec2 p=q;
   c+=vec3(.55,.55,.42)*pow(max(dot(n,normalize(l+vec3(0,0,1))),0.),26.)*.16; c=mix(c,c*1.35+vec3(.012,.014,.004),rib*.6); c=rime(c,p+how.y*9.,smoothstep(.10,.0,half_-abs(y)),rib); o=vec4(c*a,a); }`;
 
 // A robin, about as big beside the web as a real one. Local space: x toward its beak, y down.
-export const BIRD_V = world => world + `uniform vec4 uAt; uniform vec4 uPose; out vec2 q; out vec2 w; flat out float fine; flat out vec3 light; flat out float sunny;
+export const BIRD_V = world => world + `uniform float uBake; uniform vec4 uAt; uniform vec4 uPose; out vec2 q; out vec2 w; flat out float fine; flat out vec3 light; flat out float sunny;
 void main(){ q=(vec2(gl_VertexID%2,gl_VertexID/2)*2.-1.)*3.6; vec2 p=vec2(q.x*uAt.w,q.y); float c=cos(uPose.y), s=sin(uPose.y); p=vec2(p.x*c-p.y*s,p.x*s+p.y*c); w=uAt.xy+p*uAt.z; fine=2./(uPixels.y*uView.y)/uAt.z;
-  vec2 to=uSun-uAt.xy; sunny=exp(-length(to)*.4); vec2 t=normalize(to); t=vec2(t.x*c+t.y*s,-t.x*s+t.y*c); light=normalize(vec3(t.x*uAt.w,t.y,.55)); gl_Position=vec4(clip(w),0,1); }`;
+  vec2 to=uSun-uAt.xy; sunny=exp(-length(to)*.4); vec2 t=normalize(to); t=vec2(t.x*c+t.y*s,-t.x*s+t.y*c); light=normalize(vec3(t.x*uAt.w,t.y,.55)); gl_Position=vec4(clip(w),0,1); if(uBake>0.){ gl_Position=vec4(q/3.6,0,1); fine=7.2/uBake; } }`;
 export const BIRD_F = solid => solid + `in vec2 q; in vec2 w; flat in float fine; flat in vec3 light; flat in float sunny; out vec4 o; uniform vec4 uPose; uniform float uTime;
 // uPose: 0 perched to 1 flying, lean of the body, turn of the head, wing beat.
 float fly; vec3 body(vec3 p){ p.xy=rot(mix(.62,.10,fly))*p.xy; return p; }
@@ -105,7 +105,7 @@ void main(){ fly=uPose.x; vec4 col=vec4(0.); vec3 sun=vec3(1.7,1.2,.72)*(.45+.8*
       float quill=.30*smoothstep(.30,.0,abs(fract((v.y*.8+v.x*.9)*7.)-.5))+.45*smoothstep(.1,-.6,v.y); vec3 c=mix(vec3(.20,.15,.09),vec3(.055,.040,.026),quill*.7+.3*v.x)*(sky+sun*.55); a*=.74; col=col*(1.-a)+vec4(c*a,a); } }
   vec3 ro=vec3(q,1.8); float t=0., closest=9.; vec2 hit=vec2(9.,0.); for(int i=0;i<56;i++){ hit=bird(ro-vec3(0,0,t)); closest=min(closest,hit.x); if(hit.x<.004||t>3.2) break; t+=hit.x*.85; }
   float cover=smoothstep(fine*1.2,0.,closest); if(cover>0.){ vec3 p=ro-vec3(0,0,min(t,3.2)); if(hit.x>.05) p.z=0.; vec2 e=vec2(max(.008,fine*.5),0.);
-    vec3 n=normalize(vec3(bird(p+e.xyy).x-bird(p-e.xyy).x,bird(p+e.yxy).x-bird(p-e.yxy).x,bird(p+e.yyx).x-bird(p-e.yyx).x)+1e-5); float id=bird(p).y; vec3 b=body(p);
+    vec3 n=vec3(1e-5); for(int i=0;i<4;i++){ vec3 k=vec3(((i+3)>>1)&1,(i>>1)&1,i&1)*2.-1.; n+=k*bird(p+k*e.x*.7).x; } n=normalize(n); float id=bird(p).y; vec3 b=body(p);
     n=normalize(n+.22*(vec3(noise(b.xy*vec2(18.,52.)),noise(b.xy*vec2(22.,40.)+9.),.5)-.5)*(id<2.||id>3.5?1.:0.)); vec3 base=plumage(id,p);
     float soft=max((dot(n,light)+.35)/1.35,0.), edge=1.-clamp(n.z,0.,1.); vec3 c=base*(sky*(.55+.45*n.z)*(1.-.35*smoothstep(-.2,.9,n.y))+sun*soft);
     c+=sun*pow(edge,3.)*max(dot(n.xy,light.xy),0.)*.28; if(id>2.5&&id<3.5) c+=vec3(2.6)*smoothstep(.972,.992,dot(n,normalize(vec3(light.xy*.6,.8)))); if(id<2.5&&id>1.5) c+=vec3(.3)*pow(max(dot(n,normalize(light+vec3(0,0,1))),0.),30.);
