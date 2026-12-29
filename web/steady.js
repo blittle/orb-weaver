@@ -22,17 +22,17 @@ export function report(problem = "none right now") {
 }
 note("page opened"); document.addEventListener("visibilitychange", () => note(document.hidden ? "paused: page hidden" : "shown again"));
 
-// How evenly the last few stretches of play ran, and the sharpness this device settled on, kept for next time.
-const smooth = [], SHARP = "weaver-sharpness"; const keepSharp = v => { try { localStorage.setItem(SHARP, v.toFixed(2)); } catch { /* not kept */ } };
+// How evenly the last few stretches of play ran, and the sharpness this device settled on, kept for a day. After that it tries full sharpness again, in case the phone was only hot or busy.
+const smooth = [], SHARP = "weaver-sharp"; const keepSharp = v => { try { localStorage.setItem(SHARP, JSON.stringify({ sharp: +v.toFixed(2), at: Date.now() })); } catch { /* not kept */ } };
 const nap = ms => new Promise(r => setTimeout(r, ms));
 /** Pixels a phone draws at most. It also stores them in half the space (`lean`). Beyond this a small screen looks no sharper, but takes far more memory. */
-const PHONE_PIXELS = Math.min(innerWidth, innerHeight, screen.width, screen.height) * (devicePixelRatio || 1) <= 800 ? 0.75e6 : 1.1e6; // a 720-pixel screen means a modest graphics chip
+const PHONE_PIXELS = 1.1e6;
 
 /** A canvas whose graphics failed never works again, so each new try gets a fresh one. */
 function renew(id) { const old = document.getElementById(id), next = old.cloneNode(false); old.replaceWith(next); return next; }
 
 export async function openSteady(id, sizes, options, { waiting = () => {}, back = () => {}, gone = () => {} } = {}) {
-  const phone = matchMedia("(pointer: coarse)").matches, last = {}; let scene = null, lost = false, sharp = 1, round = 0; if (phone) try { const kept = Number(localStorage.getItem(SHARP)); if (kept >= 0.5 && kept < 1) sharp = kept; } catch { /* starts sharp */ }
+  const phone = matchMedia("(pointer: coarse)").matches, last = {}; let scene = null, lost = false, sharp = 1, round = 0; if (phone) try { const kept = JSON.parse(localStorage.getItem(SHARP)); if (kept?.sharp >= 0.5 && kept.sharp < 1 && Date.now() - kept.at < 864e5) sharp = kept.sharp; } catch { /* starts sharp */ }
   const build = canvas => {
     canvas.addEventListener("webglcontextcreationerror", e => { why = e.statusMessage || "no reason given"; });
     const next = openScene(canvas, sizes, { ...options, lean: phone }), most = Math.min(devicePixelRatio || 1, 2);
