@@ -22,7 +22,11 @@
   h1, h2 { margin: 0; font-weight: 400; line-height: 1.08; letter-spacing: .01em; font-size: clamp(38px, 6.2vw, 60px); text-wrap: balance; } h2 { font-size: clamp(32px, 5vw, 50px); } p { margin: 0; } fieldset { border: 0; padding: 0; margin: 28px 0 0; }
   h1::after, h2::after { content: ""; display: block; width: 190px; height: 1px; margin: 18px auto 16px; background: linear-gradient(90deg, #0000, var(--gold), #0000); }
   .lead { font-size: 18.5px; line-height: 1.5; text-wrap: pretty; } #setup .lead { max-width: 530px; margin: 0 auto; } #news { color: var(--gold); font-style: italic; font-size: 18px; margin-top: 12px; text-wrap: balance; }
-  legend { width: 100%; padding: 0; margin: 0 0 8px; font-size: 16px; color: #d8dccf; } .pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  /* One step shows at a time: the opening, her home, her kind. Later days have a single screen of their own. */
+  .at { display: none; } #start[data-step=open] .open, #start[data-step=home] .home, #start[data-step=kind] .kind, #start[data-step=day] .day { display: block; animation: arrive .5s; } /* Back and Next are a pair, with one fading line on each outer side. */ .turns { display: flex; justify-content: center; align-items: baseline; } #start:is([data-step=home], [data-step=kind]) .turns .go { padding-inline: 0; margin-inline: min(17px, 3.6vw); white-space: nowrap; font-size: min(25px, 5.9vw); } #start:is([data-step=home], [data-step=kind]) .go::before, #start:is([data-step=home], [data-step=kind]) .go::after { width: min(40px, 5vw); margin: 0 12px 0 0; } #start:is([data-step=home], [data-step=kind]) .go::after { margin: 0 0 0 12px; } #back::after, #start:is([data-step=home], [data-step=kind]) #play::before { display: none; } @keyframes arrive { from { opacity: 0; transform: translateY(8px); } } @media (prefers-reduced-motion: reduce) { .at { animation: none !important; } } #title:focus { outline: none; }
+  /* While choosing, the words sit low so the place itself can be seen, and nothing jumps from step to step. */
+  #start { grid-template-columns: minmax(0, 1fr); } #start:is([data-step=home], [data-step=kind]) { place-items: safe end center; background: linear-gradient(#0000 18%, #040a0799 48%, #040a07e6); }
+  .pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .pick label { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: start; padding: 6px 4px; cursor: pointer; font-size: 15px; line-height: 1.3; color: #d3d8ca; transition: color .25s; } .pick b { font-weight: 400; font-size: 23px; color: #eef1e6; transition: color .25s, text-shadow .25s; } .pick input { position: absolute; opacity: 0; pointer-events: none; }
   #kinds canvas { width: min(170px, 100%); aspect-ratio: 1; opacity: .72; -webkit-mask: radial-gradient(circle closest-side, #000 72%, #0000); mask: radial-gradient(circle closest-side, #000 72%, #0000); transition: opacity .25s, filter .25s; } #kinds b { font-size: 19px; line-height: 1.15; } .pick label:hover b { color: #fff; } .pick label:hover canvas { opacity: 1; }
   #about { max-width: 540px; min-height: 4.5em; margin: 10px auto 0; font-size: 16.5px; line-height: 1.45; text-wrap: pretty; }
@@ -35,6 +39,13 @@
   @media (max-height: 860px) { h1 { font-size: 40px; } .screen { padding: 14px 20px; } #kinds canvas { width: min(118px, 100%); } #setup .lead, #news { font-size: 16px; } #news { margin-top: 6px; } fieldset { margin-top: 14px; } .go { margin-top: 12px; } h1::after, h2::after { margin: 10px auto; } } @media (prefers-reduced-motion: reduce) { .screen, .go, .pick * { transition: none; } }
   @media (max-height: 760px) { #kinds canvas { width: min(92px, 100%); } h1::after { margin: 6px auto; } fieldset { margin-top: 8px; } .go { margin-top: 4px; font-size: 23px; padding: 8px 0; } #best { margin-top: 2px; } #about { min-height: 0; margin-top: 4px; font-size: 15px; } }
   @media (max-height: 760px) and (min-width: 700px) { #setup, #setup .lead, #about { max-width: 720px; width: 100%; } }
+  /* On a phone the ending keeps its title at the top and its button at the bottom, and the story scrolls between them. */
+
+  @media (max-width: 760px), (pointer: coarse) and (max-height: 560px) {
+    #over { overflow: hidden; padding: 18px 20px 10px; place-items: stretch center; grid-template-rows: minmax(0, 1fr); } #over > div { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+    #over h2::after { margin: 12px auto 0; } #over > div { grid-template-columns: minmax(0, 1fr); } #over .go { margin: 0 auto; white-space: nowrap; font-size: min(23px, 5.4vw); padding-inline: 0; } #over .go::before, #over .go::after { width: 16px; margin: 0 8px; }
+    #tale { min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 18px 0 26px; -webkit-mask: linear-gradient(#0000, #000 18px calc(100% - 28px), #0000); mask: linear-gradient(#0000, #000 18px calc(100% - 28px), #0000); }
+  }
 </style>
 <canvas id="scene"></canvas>
 <canvas id="view" tabindex="0" aria-label="Your web. Click where she should go. Space drops her on her line."></canvas>
@@ -43,25 +54,26 @@
 <div id="toast" role="status"></div>
 <div id="tip" hidden></div>
 <section id="start" class="screen"><form id="setup" novalidate>
-  <h1 id="title">A Day in the Web</h1>
+  <h1 id="title" tabindex="-1">A Day in the Web</h1>
   <p id="intro" class="lead"></p><p id="news"></p>
-  <div id="settle"><fieldset><legend>Choose her home. She keeps it all her life.</legend><div class="pick">
+  <fieldset class="at home" aria-labelledby="title"><div class="pick">
     <label><input type="radio" name="place" value="0"><b>Open gap</b>Many insects, in plain sight</label>
     <label><input type="radio" name="place" value="1" checked><b>Hedge edge</b>A bit of everything</label>
     <label><input type="radio" name="place" value="2"><b>Deep bramble</b>Well hidden, few insects</label></div></fieldset>
-  <fieldset><legend>Choose your spider</legend><div class="pick" id="kinds">
+  <fieldset class="at kind" aria-labelledby="title"><div class="pick" id="kinds">
     <label><input type="radio" name="size" value="0" aria-describedby="about"><canvas width="300" height="300"></canvas><b>Spinybacked orbweaver</b></label>
     <label><input type="radio" name="size" value="1" aria-describedby="about" checked><canvas width="300" height="300"></canvas><b>Cross orbweaver</b></label>
     <label><input type="radio" name="size" value="2" aria-describedby="about"><canvas width="300" height="300"></canvas><b>Yellow garden spider</b></label></div>
-    <p id="about" aria-live="polite"></p></fieldset></div>
-  <button class="go" id="play">Begin before dawn</button><p id="note" role="alert"></p><button type="button" class="tell" id="report" hidden>Copy graphics report</button><p id="best" class="dim"></p>
+    <p id="about" aria-live="polite"></p></fieldset>
+  <div class="turns"><button type="button" class="go at home kind" id="back">Back</button><button class="go" id="play">Begin</button></div><p id="note" role="alert"></p>
+  <div class="at open day"><button type="button" class="tell" id="report" hidden>Copy graphics report</button><p id="best" class="dim"></p></div>
 </form></section>
-<section id="over" class="screen" hidden><div><h2 id="fate"></h2><p id="why" class="lead"></p><p id="tally" class="dim"></p>
+<section id="over" class="screen" hidden><div><h2 id="fate"></h2><div id="tale"><p id="why" class="lead"></p><p id="tally" class="dim"></p>
   <div id="parts"><div class="part"><h3>What could have saved her</h3><p id="better"></p></div>
   <div class="part"><h3>In real life</h3><p id="real"></p></div>
   <div class="part"><h3>What invasive species do to local wildlife</h3><p id="wider"></p></div>
   <div class="part"><h3>How orb weavers survive it</h3><p id="survive"></p></div></div>
-  <p id="read" class="dim"></p><dl id="sums"></dl>
+  <p id="read" class="dim"></p><dl id="sums"></dl></div>
   <button class="go" id="again">Another day</button></div></section>
 <div id="trouble" role="alert" hidden><p></p><button class="go" id="retry" hidden>Try again</button><button class="tell" id="copy" hidden>Copy error details</button><pre id="details" hidden></pre></div>
 <script type="module" src="life.js"></script>

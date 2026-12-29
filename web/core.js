@@ -163,7 +163,9 @@ export function ticker() {
     // Never go backwards, and cap the catch-up after a paused tab.
     owed += Math.min(Math.max(now - last, 0) / 1000, 0.1);
     last = now;
-    const ticks = Math.floor(owed / TICK);
+    // Round to the nearest tick, so each frame gets an even share. Some phones round their clock to whole
+    // milliseconds, and rounding down would then give 1, 2, or 3 ticks at random, which looks like stutter.
+    const ticks = Math.max(0, Math.round(owed / TICK));
     owed -= ticks * TICK;
     return ticks;
   };

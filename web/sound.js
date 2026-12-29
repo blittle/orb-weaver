@@ -64,10 +64,10 @@ export function makeSounds(ctx, real = {}) {
   /** Wingbeats for one bug: a whine, a papery flutter, or a heavy drone. */
   function wings(kind, pan) {
     if (real[kind]) {
-      const v = voice(pan, 0.3), s = ctx.createBufferSource(), own = 0.96 + Math.random() * 0.08, full = RECORDED[kind][1]; let ended = false;
+      const v = voice(pan, 0.3), s = ctx.createBufferSource(), own = 0.96 + Math.random() * 0.08, full = RECORDED[kind][1]; let ended = false, next = 0;
       s.buffer = real[kind]; s.loop = true; s.playbackRate.value = own * 0.9; s.connect(v); s.start(ctx.currentTime, Math.random() * s.buffer.duration);
       return {
-        set(power, pan) { if (!ended) { follow(v, pan); v.gain.setTargetAtTime(full * power, ctx.currentTime, 0.05); s.playbackRate.setTargetAtTime(own * (0.8 + 0.2 * power), ctx.currentTime, 0.08); } },
+        set(power, pan) { if (!ended && ctx.currentTime > next) { next = ctx.currentTime + 0.03; follow(v, pan); v.gain.setTargetAtTime(full * power, ctx.currentTime, 0.05); s.playbackRate.setTargetAtTime(own * (0.8 + 0.2 * power), ctx.currentTime, 0.08); } },
         end() { if (ended) return; ended = true; v.gain.setTargetAtTime(0, ctx.currentTime, 0.06); s.stop(ctx.currentTime + 0.5); },
       };
     }
@@ -116,7 +116,8 @@ export function makeSounds(ctx, real = {}) {
     /** The bird breaks off, mid-phrase if need be. */
     hush() { if (singing) { singing.gain.setTargetAtTime(0, ctx.currentTime, 0.04); singing = null; } },
     /** Moving air, from 0 (still) to 1 (a strong breeze). */
-    breeze(strength) { if (breeze) { breeze.g.gain.setTargetAtTime(0.014 + 0.036 * strength, ctx.currentTime, 0.8); breeze.f.frequency.setTargetAtTime(320 + 420 * strength, ctx.currentTime, 0.8); } },
+    breeze(strength) { if (breeze && ctx.currentTime > (breeze.next ?? 0)) { breeze.next = ctx.currentTime + 0.2; // slow to change, so there's no need to ask every frame
+      breeze.g.gain.setTargetAtTime(0.014 + 0.036 * strength, ctx.currentTime, 0.8); breeze.f.frequency.setTargetAtTime(320 + 420 * strength, ctx.currentTime, 0.8); } },
     /** The slingshot tightening. Pitch climbs with power. */
     stretch: (power, pan) => pluck(note(power * 10), { pan, level: 0.22 + 0.14 * power, decay: 0.3 }),
     load: pan => { pluck(note(5), { pan, level: 0.36, decay: 0.5 }); hiss("bandpass", 1800, 900, { pan, level: 0.07, decay: 0.05 }); },
@@ -185,7 +186,7 @@ export function openSound() {
       if (!window.AudioContext) return;
       // An iPhone's silent switch mutes web pages unless they say they are playing media.
       try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older phones */ }
-      ctx = new AudioContext(); const real = {}; s = makeSounds(ctx, real); loadRecordings(ctx, real); s.master.gain.value = level; s.woods(); wake(); nextBird = ctx.currentTime + 5;
+      ctx = new AudioContext(); const real = {}; s = makeSounds(ctx, real); loadRecordings(ctx, real); s.master.gain.value = level; s.woods(); wake(); nextBird = ctx.currentTime + 3;
     },
     /** Listen to one frame of a day in the web. `inside` is 1 when she only feels the web from her leaf. */
     attend(web, life, { live, birds, inside, spider, wide }) {

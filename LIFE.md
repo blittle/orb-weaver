@@ -358,4 +358,9 @@ A growing spider with molts, seasons, rain and dew, and a daughter who carries o
 - **Offline:** the worker keeps every file. Its version comes from the files, so a phone fetches the game again only after a change, and shows it the next time the game opens.
 - **Losing the graphics:** `web/steady.js` stops the day, asks for the graphics back, and rebuilds the scene with fewer pixels. If the page itself is shut down, she returns to the start of that day.
 - **Speed:** the soft background is stirred at a third of the size. Phones draw at most 1.1 million pixels, store them in half the space, and drop the resolution when frames come too slowly.
+- **Even motion:** each frame gets the nearest whole number of simulation steps. Rounding down gave 1, 2 or 3 at random on browsers that round their clock to whole milliseconds. The page writes to its text only when something changed.
+- **The view from the leaf:** the blur reads a small, softened copy of the picture 20 times, not the full picture 40 times.
+- **Failure reports:** `web/steady.js` logs what the graphics did, and the error screen can copy it. It stays on the device otherwise.
 - **Sound:** the page asks to play as media, so an iPhone's silent switch should not mute it, and any tap wakes sound that a call or locked screen stopped.
+- **Opening:** three steps, the title, her home, then her kind, with Back and Next in one place. Later days have a single screen. The breeze and birdsong start with the first tap.
+- **Endings:** the title stays at the top and the button at the bottom, and the story scrolls between them.
