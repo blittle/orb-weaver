@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🕸️</text></svg>">
+<title>Orb-weaver duel</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 0; background: #0b100d; color: #eef1e8; --p0: #8ccaff; --p1: #ffb866; }
+  .game { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; }
+  .stage { position: relative; width: min(100vw, calc(100vh * 2.2)); height: 100vh; height: 100dvh; background: #1a2029; overflow: hidden; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; } #scene[hidden] { display: none; }
+  #view { touch-action: none; user-select: none; -webkit-user-select: none; } #view:focus-visible { outline: 3px solid #fff; outline-offset: -4px; }
+  button, select, input { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid rgb(255 255 255 / .28); border-radius: 8px; background: rgb(18 26 21 / .82); padding: 6px 14px; }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #hud { position: absolute; top: 14px; left: 18px; width: 130px; color: var(--p0); text-shadow: 0 1px 4px #000; pointer-events: none; font-variant-numeric: tabular-nums; }
+  #hud.right { left: auto; right: 18px; color: var(--p1); text-align: right; }
+  .silk { font-size: 1.35rem; font-weight: 650; line-height: 1.2; } .extra { font-size: .88rem; }
+  .bar { height: 6px; border-radius: 3px; background: rgb(0 0 0 / .55); overflow: hidden; margin-top: 5px; } .bar i { display: block; height: 100%; width: 100%; background: currentColor; transition: width .4s; }
+  #hud.right .bar i { margin-left: auto; } #hud.weak .bar i { background: #ff6a50; } #hud.weak .extra { color: #ffa08e; }
+  #turn { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font-size: .95rem; text-shadow: 0 1px 4px #000; white-space: nowrap; pointer-events: none; }
+  .p0 { color: var(--p0); } .p1 { color: var(--p1); }
+  #foot { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+  #toast { background: rgb(8 13 10 / .78); border-radius: 8px; padding: 3px 12px; text-align: center; max-width: 24rem; } #toast:empty { visibility: hidden; } #toast.bad { color: #ffb0a2; }
+  #end { pointer-events: auto; font-size: 1.15rem; font-weight: 650; padding: 9px 30px; background: #eef1e8; color: #10160f; border-color: #eef1e8; } #end.p0 { background: var(--p0); border-color: var(--p0); } #end.p1 { background: var(--p1); border-color: var(--p1); } #end:disabled { visibility: hidden; }
+  #tag, .hint { position: absolute; pointer-events: none; background: rgb(8 13 10 / .88); border-radius: 8px; padding: 4px 11px; white-space: nowrap; } #tag { transform: translate(-50%, calc(-100% - 18px)); } #tag small { display: block; color: #c4cdbf; }
+  .hint { transform: translate(-50%, -50%); font-weight: 600; border: 1px solid rgb(255 255 255 / .35); } [hidden] { display: none !important; }
+  #result { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgb(8 13 10 / .9); border-radius: 12px; padding: 16px 24px; text-align: center; min-width: 15rem; } #result h2 { margin: 0; font-size: 1.4rem; } #result p { margin: 4px 0 12px; }
+  #start { position: fixed; inset: 0; z-index: 2; overflow: auto; display: grid; place-items: center; background: rgb(6 10 8 / .5); }
+  .card { box-sizing: border-box; width: min(25rem, calc(100vw - 24px)); margin: 12px; padding: 22px 26px; border-radius: 14px; background: rgb(10 16 12 / .9); }
+  .card h1 { margin: 0; font-size: 1.7rem; line-height: 1.2; } .card p { margin: 6px 0 16px; } .card a { color: #cfe0b8; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 10px 0; } .card select, .card input[type=number] { background: #0b100d; border: 1px solid #55665b; border-radius: 6px; padding: 6px 8px; } .card input[type=number] { width: 8.5em; } .card .row select, .card .row input:not([type=checkbox]) { margin-left: 6px; vertical-align: middle; }
+  #play { width: 100%; margin: 6px 0 14px; font-size: 1.15rem; font-weight: 650; padding: 10px; background: #eef1e8; color: #10160f; border-color: #eef1e8; }
+  summary { cursor: pointer; } details ul { margin: 6px 0; padding-left: 1.2em; } details + details { margin-top: 6px; }
+  .dim { color: #aab5a6; font-size: .9rem; } #error { position: fixed; bottom: 0; margin: 0; color: #ffb0a2; padding: 0 16px; } #startNote { color: #ffb0a2; } #startNote:empty { display: none; }
+  @media (max-width: 760px) {
+    #hud { top: 5px; left: 8px; width: 74px; } #hud.right { right: 8px; } .silk { font-size: .9rem; } .extra, #turn, #toast { font-size: .72rem; } .bar { height: 4px; margin-top: 2px; } #turn { top: 5px; }
+    #foot { bottom: 5px; gap: 3px; } #end { font-size: .85rem; padding: 6px 18px; } #tag, .hint { font-size: .75rem; padding: 2px 7px; }
+    #result { padding: 8px 14px; } #result h2 { font-size: 1rem; } #result p { margin: 2px 0 6px; font-size: .8rem; } #result button { font-size: .8rem; }
+  }
+</style>
+<main class="game">
+  <div class="stage" id="stage">
+    <canvas id="scene" hidden></canvas>
+    <canvas id="view" width="1980" height="900" tabindex="0" role="application" aria-label="Two spider webs. Press Enter to pick up an insect, arrow keys to aim, Enter to load it, Escape to put it back. Press 1 to 8 to build a section of your web."></canvas>
+    <div class="hint" id="hintPull" hidden>Drag a bug to aim, then let go</div>
+    <div class="hint" id="hintBuild" hidden>Click your web to build</div>
+    <div class="hint" id="hintWrap" hidden>Click a stuck bug to send your spider</div>
+    <div id="tag" hidden></div>
+    <section id="result" role="status" hidden><h2></h2><p></p><button id="again">Play again</button> <button id="watch">Watch replay</button></section>
+    <div id="hud" hidden><div class="silk"></div><div class="bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-label="Your web's strength"><i></i></div><div class="extra"></div></div>
+    <div id="turn" role="status"></div>
+    <div id="foot"><div id="toast" role="status"></div><button id="end" disabled>End turn</button></div>
+  </div>
+</main>
+<section id="start" aria-labelledby="title">
+  <form class="card" id="setup">
+    <h1 id="title">Orb-weaver duel</h1>
+    <p>Fling bugs to tear down the other web. Keep yours standing.</p>
+    <div class="row"><label>Play against <select id="rival"><option value="0">an easy bot</option><option value="1" selected>a normal bot</option><option value="2">a hard bot</option><option value="">a friend on this screen</option></select></label></div>
+    <button id="play">Play</button>
+    <p id="startNote" role="alert"></p>
+    <details><summary>How to play</summary><ul>
+      <li>Drag a bug to stretch the slingshot, then let go to load it. Farther from your web's center is stronger. Load as many as you like, then press Fling.</li>
+      <li>Each round, Amber takes a turn, then Blue. Then every loaded bug flies.</li>
+      <li>Click a section of your web to spend silk. It mends first, then strengthens, then adds spiral.</li>
+      <li>Bugs stuck in your web bite through it. Click one to send your spider to wrap it. Big bugs take longer. Wrap them whenever you like, but after 10 to 15 seconds they tear free, and the next volley scares off any that are left.</li>
+      <li>Only wrapped bugs pay silk: gnat 6, moth 12, beetle 48. Everyone also gets 15 a round.</li>
+      <li>A web collapses if its center sags too far or it runs out of spokes. The bar shows how strong yours is.</li>
+      <li>Drifting pollen shows the wind. It pushes gnats a lot, moths a little, and beetles barely, and it turns around every other round.</li>
+      <li>Stray bugs roam the woods and can blunder into a web at any time, even during a turn. If one sticks to yours, wrap it to earn silk.</li>
+      <li>Watch for a rare butterfly. Stuck in your web it tears out a big patch, but wrapping it pays 30 silk.</li>
+      <li>Beetles do the most damage. They arrive in round 4.</li>
+      <li>After 10 rounds, the web with more of its silk still standing wins.</li>
+      <li>Keyboard: select the picture. Enter picks up a bug, arrows aim, Enter loads it, Escape puts it back, and 1 to 8 build. W sends your spider to the next stuck bug.</li>
+    </ul></details>
+    <details><summary>Options</summary>
+      <div class="row"><label>Sound <input type="range" id="volume" min="0" max="100"></label><span class="dim">M mutes during a match</span></div>
+      <div class="row"><label>Web number <input type="number" id="seed" min="0" max="4294967295" required></label><button type="button" id="random">New webs</button></div>
+      <div class="row"><label>Look <select id="look"><option value="real">Realistic</option><option value="plain">Plain</option></select></label>
+        <label><input type="checkbox" id="dew" checked> Dew</label><label><input type="checkbox" id="glow" checked> Glow</label></div>
+      <p class="dim">Native and browser matches: <output id="check"></output> · <a href="./">A day in the web</a></p>
+    </details>
+  </form>
+</section>
+<p id="error" role="alert"></p>
+<script type="module">
+  import { loadCore, openDuel, ticker, DUEL_REFUSED, SECTORS, NO_JOB, REPAIR, THICKEN, TURN, RESOLVE, OVER, DRAW, NO_BOT } from "./core.js";
+  import { openScene, openSpider } from "./scene.js";
+  import { openSound } from "./sound.js";
+  const $ = id => document.getElementById(id);
+  // The native test in src/duel_tests.blood asserts this same value.
+  const NATIVE = 17725214037894344801n;
+  const NAMES = ["Blue", "Amber"], INK = ["#8ccaff", "#ffb866"], BUGS = ["#b9d98a", "#e6cfa0", "#4fa889", "#f08a2c"], WIDTHS = [4, 2.6, 1.6], SCALE = 245;
+  const JOBS = ["Mend", "Add spiral", "Strengthen"], DONE = ["mended", "added spiral to", "strengthened"];
+  const BUG = [["Gnat", "Worth 6 silk if they wrap it"], ["Moth", "Worth 12 silk if they wrap it"], ["Beetle", "Tears webs, but worth 48 silk if they wrap it"]];
+  // Drawn sizes, in body radii: waiting on a twig, and in flight as a multiple of the real size.
+  const PERCHED = [0.062, 0.068, 0.092], FLYING = [1.7, 1.25, 1.2, 1];
+  const PERCH_X = 3.72, PERCH_Y = [-0.54, -0.18, 0.18, 0.54];
+  // Pull distance from the web's center: nothing below SLACK, full power at TAUT.
+  const SLACK = 0.28, TAUT = 1.7;
+  const calmMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  async function main() {
+    const web = await loadCore({ webs: 2 }), duel = openDuel(web);
+    // The silk as drawn. Before and after a match the core holds still, so the page adds the sway itself.
+    const air = { base: [0, 0], drift: [0, 0], speed: [0, 0], ease: 0 };
+    // Gusts everyone feels together: pollen surges as the webs lean. They average out to 1.
+    const gust = (t, x = 0, y = 0) => 1 + 0.38 * Math.sin(t * 1.3 + x * 0.8) + 0.2 * Math.sin(t * 2.9 + y * 2 + 1);
+    const lean = i => {
+      if (!air.ease || web.pinned(i)) return 0;
+      const x = web.x(i), y = web.y(i), h = homes[i < web.nodeCount / 2 ? 0 : 1], far = Math.hypot(x - h[0], y - h[1]) / 1.5, t = now / 1000;
+      return far >= 1 ? 0 : air.ease * air.base[0] * 0.034 * (1 - far * far) * gust(t, x, y);
+    };
+    const silk = { ...web, x: i => web.x(i) + lean(i), pinned: web.pinned }; for (const k of ["nodeCount", "threadCount"]) Object.defineProperty(silk, k, { get: () => web[k] });
+    const same = BigInt.asUintN(64, web.core.check_duel()) === NATIVE;
+    $("check").value = same ? "identical" : "different";
+
+    const sound = openSound(); let heard = 70;
+    let s, playing = false, homes = [], hands = [[], []], used = [[], []], paid = 0, pops = [], crawl = 0, grab = null, pointer = null, tapped = -1, replay = null, ticks = ticker(), botAt = 0, now = 0, toastUntil = 0;
+    const say = (text, bad = false, long = 2600) => { $("toast").textContent = text; $("toast").className = bad ? "bad" : ""; toastUntil = now + long; };
+    const versus = () => $("rival").value === "";
+    const botTurn = () => playing && s.phase === TURN && !replay && s.active === 1 && $("rival").value !== "";
+    const mine = () => playing && s.phase === TURN && !replay && !botTurn();
+    const known = (() => { try { return JSON.parse(localStorage.getItem("orbweaver-known") ?? "{}"); } catch { return {}; } })();
+    const learn = what => { if (known[what]) return; known[what] = true; try { localStorage.setItem("orbweaver-known", JSON.stringify(known)); } catch { /* hints just show again */ } };
+
+    /** Update the words around the picture. Runs after each move, not each frame. */
+    function refresh() {
+      s = duel.state();
+      const over = s.phase === OVER && !replay, turn = $("turn");
+      if (s.phase === TURN) {
+        // Remember each twig's bugs in order, so the rest stay put as some are used.
+        const loaded = [0, 1].map(p => [0, 1, 2].map(k => waiting(p).filter(b => b.kind === k).length));
+hands = [0, 1].map(p => {
+          const list = [0, 1, 2].flatMap(k => Array(s.hands[p][k] + loaded[p][k]).fill(k));
+          // `used` says which twig places the loaded bugs came from.
+          const gone = [0, 1, 2].flatMap(k => { const places = list.flatMap((kind, i) => kind === k ? [i] : []); return [...places.filter(i => used[p].includes(i)), ...places.filter(i => !used[p].includes(i))].slice(0, loaded[p][k]); });
+          used[p] = gone; return list.map((kind, i) => ({ kind, here: !gone.includes(i) }));
+        });
+      }
+      turn.className = versus() && s.phase === TURN ? `p${s.active}` : "";
+      turn.textContent = !playing || over ? "" : replay ? `Replay: round ${s.round}` : `Round ${s.round} of 10${versus() && s.phase === TURN ? `: ${NAMES[s.active]}'s turn` : ""}`;
+      // Only your own web gets numbers. The other one speaks for itself.
+      const p = versus() ? s.active : 0, box = $("hud"), health = duel.health(p), weak = health < 35;
+      box.hidden = !playing || over || !!replay || (versus() && s.phase !== TURN); paid = s.silk[p];
+      box.className = `${p ? "right" : ""} ${weak ? "weak" : ""}`;
+      box.querySelector(".silk").textContent = `${s.silk[p]} silk`;
+      box.querySelector(".bar").setAttribute("aria-valuenow", health); box.querySelector("i").style.width = `${health}%`;
+      box.querySelector(".extra").textContent = weak ? "Close to collapsing" : "";
+      const end = $("end"), armed = s.loaded[s.active] > 0;
+      end.disabled = !mine() && !replay; end.textContent = replay ? "Stop replay" : armed ? "Fling!" : "End turn"; end.className = armed && !replay ? `p${s.active}` : "";
+      $("result").hidden = !over;
+      if (over) {
+        const who = s.winner, [h, p] = $("result").children;
+        h.textContent = who === DRAW ? "It's a draw" : versus() ? `${NAMES[who]} wins!` : who === 0 ? "You win!" : "Amber wins"; h.className = who === DRAW ? "" : `p${who}`;
+        p.textContent = who === DRAW ? "Both webs held equally well." : s.collapsed ? `${NAMES[1 - who]}'s web collapsed in round ${s.round}.` : `${Math.floor(s.condition[who] / 10)}% of ${NAMES[who]}'s web is standing, against ${Math.floor(s.condition[1 - who] / 10)}%.`;
+      }
+    }
+
+    // Aiming. A bug is pulled away from the web's center and flies back through it.
+    const side = p => p ? -1 : 1;
+    const perch = (p, i) => [-side(p) * PERCH_X, PERCH_Y[i]];
+    /** Whether a player's choices must stay hidden: the opponent's, until the volley flies. */
+    const secret = p => s.phase === TURN && !replay && p !== (versus() ? s.active : 0);
+    /** Bugs a player has loaded, first to fly first, with where to draw them. */
+    function waiting(p) {
+      const list = [];
+      for (let i = 0; i < duel.maxPrey; i++) { const b = duel.prey(i); if (b.state === 3 && b.side === p) list.push({ ...b, slot: i }); }
+      list.sort((a, b) => a.calm - b.calm);
+      return list.map((b, i) => {
+        const v = Math.hypot(b.vx, b.vy);
+        return { ...b, dx: b.vx / v, dy: b.vy / v, px: homes[p][0] - side(p) * 0.4, py: homes[p][1] + (i - (list.length - 1) / 2) * 0.32 };
+      });
+    }
+    /** Turn a pulled position into a throw, or null when letting go would put the bug back. */
+    function aimFrom([x, y], p) {
+      const dx = (homes[p][0] - x) * side(p), dy = homes[p][1] - y, d = Math.hypot(dx, dy);
+      if (d < SLACK || dx <= 0.02) return null;
+      const clamp = (v, lo, hi) => Math.round(Math.min(Math.max(v, lo), hi));
+      return { angle: clamp(Math.atan2(-dy, dx) * 180 / Math.PI, -75, 75), power: clamp((d - SLACK) / (TAUT - SLACK) * 100, 1, 100) };
+    }
+    const hearAt = p => sound.panOf(homes[p][0]), JOB_SOUND = ["mend", "spiral", "strengthen"];
+    const refused = text => { sound.play("refuse"); say(text, true); };
+    /** Where to draw a pulled bug. The mouse may leave the window, but the bug stays in view. The aim still follows the mouse. */
+    function heldAt() {
+      const h = homes[s.active], dx = grab.at[0] - h[0], dy = grab.at[1] - h[1], d = Math.hypot(dx, dy) || 1;
+      const w = canvas.width / 2 / SCALE - 0.2, t = canvas.height / 2 / SCALE - 0.2;
+      const fit = (from, step, edge) => step > 0 ? (edge - from) / step : step < 0 ? (-edge - from) / step : 1;
+      const k = Math.max(0, Math.min(1, fit(h[0], dx, w), fit(h[1], dy, t)));
+      return [h[0] + dx * k, h[1] + dy * k];
+    }
+    function letGo() {
+      const g = grab; grab = null;
+      if (!g || !mine()) return;
+      const aim = g.moved ? aimFrom(g.at, s.active) : null;
+      if (!aim) { sound.play("unload", hearAt(s.active)); say(g.moved ? "Put back." : "Drag the bug to aim it, then let go."); return refresh(); }
+      const me = s.active, code = duel.throw(me, g.kind, aim.angle, aim.power); if (!code) used[me].push(g.slot); refresh();
+      if (code) return refused(DUEL_REFUSED[code]);
+      sound.play("load", hearAt(me)); learn("pull"); say(`${BUG[g.kind][0]} ready. ${s.hands[s.active].some(Boolean) ? "Load another, or fling." : "Fling when you're ready."}`);
+    }
+
+    /** Bugs stuck in a web and not yet wrapped. Without a friend here, only your own web counts. */
+    const stuck = () => {
+      const list = [];
+      if (playing && !replay && s.phase !== OVER) for (let i = 0; i < duel.maxPrey; i++) { const b = duel.prey(i), p = 1 - b.side; if ((b.state === 1 || b.state === 2) && b.stuck && b.wrap < 1 && (versus() || p === 0)) list.push({ ...b, slot: i, web: p }); }
+      return list;
+    };
+    function stuckAt([x, y]) {
+      let best = null, near = Math.max(0.24, 26 / canvas.clientWidth * canvas.width / SCALE);
+      for (const b of stuck()) { const d = Math.hypot(b.x - x, b.y - y); if (d < near) { near = d; best = b; } }
+      return best;
+    }
+    function send(b) { if (b && !duel.wrap(b.web, b.slot)) { learn("wrap"); sound.play("load", sound.panOf(b.x)); } }
+
+    function build(sector) {
+      if (!mine() || sector < 0) return;
+      const me = s.active, { job, cost } = duel.next(me, sector);
+      if (job === NO_JOB) return say("That section is finished.");
+      const had = s.silk[me], code = duel.job(me, job, sector); refresh();
+      if (code) return refused(code === 3 ? `Not enough silk. You have ${had}, and it needs ${cost}.` : DUEL_REFUSED[code]);
+      learn("build"); visit(me, sector); sound.play(JOB_SOUND[job], hearAt(me));
+      const spent = had - s.silk[me], left = duel.next(me, sector);
+      say(`You ${DONE[job]} that section for ${spent} silk.${left.job === job && spent < cost ? ` ${cost - spent} more would finish it.` : ""}`);
+    }
+    $("end").onclick = () => {
+      if (replay) return lobby();
+      if (!mine()) return;
+      grab = null; const code = duel.end(s.active); ticks = ticker(); refresh();
+      say(code ? DUEL_REFUSED[code] : s.phase === TURN && !botTurn() ? `${NAMES[s.active]}, it's your turn.` : "", !!code);
+    };
+
+    /** Set up a match behind the start screen. Play begins it. */
+    function start(seed) {
+      if (!duel.start(seed)) { $("startNote").textContent = "The game could not make those webs."; return; }
+      $("seed").value = seed; replay = grab = pointer = null; tapped = -1;
+      homes = [0, 1].map(p => duel.aim(p, 0, 0, 50)[0]);
+      s = duel.state(); dress(seed); refresh(); say("");
+    }
+    const fresh = () => start(crypto.getRandomValues(new Uint32Array(1))[0]);
+    const lobby = () => { playing = false; $("start").hidden = false; fresh(); $("play").focus(); };
+    const rerun = () => {
+      const goal = duel.hash();
+      if (!duel.rewind()) return say("This match cannot be replayed.", true);
+      grab = null; replay = { goal }; ticks = ticker(); s = duel.state(); dress(s.seed); refresh();
+    };
+    $("setup").onsubmit = e => {
+      e.preventDefault(); sound.start(); $("start").hidden = true; playing = true; ticks = ticker(); refresh(); canvas.focus({ focusVisible: false });
+      if (versus()) say(`${NAMES[s.active]} goes first.`);
+    };
+    $("seed").onchange = () => { if ($("seed").checkValidity() && $("seed").value) start(Number($("seed").value)); };
+    $("random").onclick = fresh; $("again").onclick = lobby; $("watch").onclick = rerun;
+
+    $("volume").value = sound.level * 100;
+    $("volume").oninput = () => { sound.start(); sound.level = $("volume").value / 100; }; $("volume").onchange = () => sound.play("load", 0);
+    document.addEventListener("keydown", e => {
+      if (e.key.toLowerCase() !== "m" || !playing || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (sound.level > 0) { heard = sound.level * 100; sound.level = 0; } else sound.level = heard / 100;
+      $("volume").value = sound.level * 100; say(sound.level ? "Sound on." : "Sound off. Press M to turn it on.");
+    });
+    const canvas = $("view"), g = canvas.getContext("2d");
+    const X = x => canvas.width / 2 + x * SCALE, Y = y => canvas.height / 2 + y * SCALE;
+    // The webs always span the width. A taller window shows more of the woods above and below.
+    const fit = () => { const h = Math.round(canvas.width * canvas.clientHeight / Math.max(canvas.clientWidth, 1)); if (h > 0 && h !== canvas.height) canvas.height = h; };
+    const percent = (x, y) => [`${X(x) / canvas.width * 100}%`, `${Y(y) / canvas.height * 100}%`];
+    const point = e => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width - 0.5) * canvas.width / SCALE, ((e.clientY - r.top) / r.height - 0.5) * canvas.height / SCALE]; };
+    const sectorAt = ([x, y]) => {
+      const me = s.active, dx = (x - homes[me][0]) * side(me), dy = y - homes[me][1];
+      if (Math.hypot(dx, dy) > 1.45) return -1;
+      const t = Math.atan2(dy, dx) / (2 * Math.PI); return Math.min(Math.floor((t < 0 ? t + 1 : t) * SECTORS), SECTORS - 1);
+    };
+    /** The bug under a point: one on your twig, or one you already loaded. */
+    function bugAt([x, y]) {
+      const me = s.active, reach = Math.max(0.17, 22 / canvas.clientWidth * canvas.width / SCALE); let best = null, near = reach;
+      const consider = (px, py, found) => { const d = Math.hypot(px - x, py - y); if (d < near) { near = d; best = found; } };
+      hands[me].forEach((b, i) => { if (b.here) consider(...perch(me, i), { ...b, slot: i }); });
+      waiting(me).forEach(b => consider(b.px, b.py, { kind: b.kind, loaded: b.slot }));
+      return best;
+    }
+    function pick(b, at) {
+      if (b.loaded !== undefined) { const code = duel.undo(s.active, b.loaded); refresh(); if (code) return say(DUEL_REFUSED[code], true); b = { kind: b.kind, slot: hands[s.active].findLastIndex(h => h.here && h.kind === b.kind) }; }
+      grab = { kind: b.kind, slot: b.slot, at, from: at, moved: false };
+    }
+    canvas.onpointerdown = e => {
+      if (e.button) return;
+      { const b = grab ? null : stuckAt(point(e)); if (b || s.phase === RESOLVE) { pointer = point(e); return send(b); } }
+      if (!mine()) return;
+      const p = point(e), b = bugAt(p); pointer = p;
+      if (b) { canvas.setPointerCapture(e.pointerId); tapped = -1; return pick(b, p); }
+      const i = sectorAt(p);
+      // A finger cannot hover, so the first tap shows the price and the second one buys.
+      if (e.pointerType === "touch" && i >= 0 && tapped !== i) { tapped = i; return; }
+      build(i);
+    };
+    // Listen on the whole window, so a pull keeps tracking past the edge of the picture.
+    window.onpointermove = e => {
+      if (!grab && e.target !== canvas) return;
+      // The button came up somewhere the page couldn't hear it, so let go now.
+      if (grab && !grab.keys && e.pointerType === "mouse" && !(e.buttons & 1)) letGo();
+      const p = pointer = point(e); scene?.look(p[0] / 4, p[1] / 1.9);
+      if (grab) { grab.at = p; if (Math.hypot(p[0] - grab.from[0], p[1] - grab.from[1]) > 0.1) grab.moved = true; }
+    };
+    window.onpointerup = () => { if (grab && !grab.keys) letGo(); };
+    canvas.onpointercancel = () => { grab = null; }; canvas.onpointerleave = () => { if (!grab && tapped < 0) pointer = null; };
+    canvas.onkeydown = e => {
+      if (!versus() && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key.toLowerCase() === "w" || (s.phase === RESOLVE && (e.key === "Enter" || e.key === " ")))) {
+        const list = stuck(), at = list.findIndex(b => b.slot === duel.spider(0).target); send(list[(at + 1) % (list.length || 1)]); return e.preventDefault();
+      }
+      if (!mine() || e.metaKey || e.ctrlKey || e.altKey) return;
+      const me = s.active, turnBy = { ArrowUp: [2, 0], ArrowDown: [-2, 0], ArrowRight: [0, 5], ArrowLeft: [0, -5] }[e.key];
+      const pose = () => { const a = grab.keys.angle * Math.PI / 180, d = SLACK + grab.keys.power / 100 * (TAUT - SLACK); grab.at = [homes[me][0] - side(me) * Math.cos(a) * d, homes[me][1] + Math.sin(a) * d]; };
+      if (e.key === "Enter" || e.key === " ") {
+        if (grab) letGo(); else { const i = hands[me].findIndex(b => b.here); if (i >= 0) { pick({ ...hands[me][i], slot: i }, perch(me, i)); grab.moved = true; grab.keys = { angle: 10, power: 90 }; pose(); } }
+      } else if (e.key === "Escape" && grab) { grab = null; say("Put back."); }
+      else if (turnBy && grab?.keys) { grab.keys.angle = Math.min(Math.max(grab.keys.angle + turnBy[0], -75), 75); grab.keys.power = Math.min(Math.max(grab.keys.power + turnBy[1], 5), 100); pose(); }
+      else if (/^[1-8]$/.test(e.key) && !grab) build(+e.key - 1);
+      else return;
+      e.preventDefault();
+    };
+
+    // The realistic view sits under this canvas, which then draws only the game's markings.
+    let scene = null, lastDraw = 0, slow = 0, seen = 0;
+    const spiders = [openSpider(0), openSpider(1)], errands = [null, null], nest = [], poses = new Map(), half = () => canvas.height / 2 / SCALE;
+    function plain(why) { scene = null; $("scene").hidden = true; $("look").value = "plain"; $("look").disabled = true; $("look").title = why; $("startNote").textContent = `Using the plain look: ${why}.`; say($("startNote").textContent, false, 6000); }
+    try { scene = openScene($("scene"), web); $("scene").hidden = false; } catch (e) { plain(e.message); }
+    $("scene").addEventListener("webglcontextlost", e => { e.preventDefault(); plain("the graphics chip stopped responding"); });
+    const real = () => scene && $("look").value === "real";
+    $("look").onchange = () => { $("scene").hidden = !real(); };
+    for (const id of ["dew", "glow"]) $(id).onchange = () => { if (scene) scene.options[id] = $(id).checked; };
+    /** Hang fresh dew and bring both spiders home. */
+    function dress(seed) {
+      nest.length = 0; for (let i = 0; i < web.nodeCount; i++) nest.push([web.x(i), web.y(i)]);
+      const hubs = [0, 1].map(p => { const h = duel.state().hub + p * web.nodeCount / 2; return [web.x(h), web.y(h)]; });
+      scene?.dress(web, hubs, seed, [0, 1].map(p => [-side(p) * (PERCH_X + 0.03), -0.86, -side(p) * (PERCH_X + 0.25), 9, 0.03]));
+      spiders.forEach((sp, p) => { sp.jump(...hubs[p]); errands[p] = null; }); poses.clear();
+    }
+    /** Send a player's spider to the section it just worked on. */
+    function visit(p, sector) {
+      const t = (sector + 0.5) / SECTORS * 2 * Math.PI, r = 0.62;
+      errands[p] = { x: homes[p][0] + Math.cos(t) * r * side(p), y: homes[p][1] + Math.sin(t) * r, until: lastDraw + 1100 };
+    }
+    /** Every bug to draw: on twigs, in hand, loaded, flying, and caught. */
+    function bugs(dt) {
+      const list = [], rest = { held: 1, phase: -0.5 };
+      for (const p of [0, 1]) {
+        const face = p ? Math.PI : 0;
+        if (s.phase !== OVER) hands[p].forEach((b, i) => {
+          if (!(b.here || secret(p)) || (grab && s.active === p && grab.slot === i)) return;
+          const [x, y] = perch(p, i); list.push({ x, y, angle: face, size: PERCHED[b.kind], kind: b.kind, side: p, ...rest });
+        });
+        if (!secret(p)) for (const b of waiting(p)) list.push({ x: b.px, y: b.py, angle: Math.atan2(b.dy, b.dx), size: PERCHED[b.kind], kind: b.kind, side: p, ...rest });
+      }
+      if (grab) {
+        const [x, y] = heldAt(), h = homes[s.active], aim = aimFrom(grab.at, s.active);
+        list.push({ x, y, angle: aim ? Math.atan2(h[1] - y, h[0] - x) : s.active ? Math.PI : 0, size: PERCHED[grab.kind], kind: grab.kind, side: s.active, held: 1, phase: 0.4 });
+      }
+      for (let i = 0; i < duel.maxPrey; i++) {
+        const b = duel.prey(i);
+        if (b.state !== 1 && b.state !== 2) { poses.delete(i); continue; }
+        // A new bug can take over a wrapped one's place in the list.
+        if (poses.get(i)?.paid && b.wrap < 1) poses.delete(i);
+        const flying = Math.atan2(b.vy, b.vx), speed = Math.hypot(b.vx, b.vy); let q = poses.get(i);
+        if (!q) poses.set(i, q = { angle: flying, held: 0 });
+        q.held += ((b.stuck ? 1 : 0) - q.held) * Math.min(1, dt * 6);
+        // Point along the flight. Once stuck, keep that heading and only rock a little.
+        if (!b.stuck && speed > 0.6) q.angle += Math.atan2(Math.sin(flying - q.angle), Math.cos(flying - q.angle)) * Math.min(1, dt * 12);
+        list.push({ x: b.x, y: b.y, angle: q.angle + (b.wrap >= 1 ? 0 : q.held) * 0.10 * Math.sin(now / 210 + i * 2), size: b.radius * FLYING[b.kind] * (b.stray ? 1.25 : 1) * (b.wrap >= 1 ? Math.min(1, Math.max(0.02, (240 - b.busy) / 60)) : 1), kind: b.kind, held: b.wrap > 0 ? 1 + b.wrap : q.held, phase: b.wrap >= 1 ? -0.5 : (i * 0.37 + 0.2) % 1, side: b.stray ? 2 : b.side, stray: b.stray });
+        if (b.wrap >= 1 && !q.paid) { q.paid = true; pops.push({ x: b.x, y: b.y, kind: b.kind, side: 1 - b.side, from: now }); }
+      }
+      return list;
+    }
+    function shot(time) {
+      const dt = Math.min(Math.max((time - lastDraw) / 1000, 0), 0.05); lastDraw = time;
+      spiders.forEach((sp, p) => {
+        if (errands[p] && time > errands[p].until) errands[p] = null;
+        const h = s.hub + p * web.nodeCount / 2, at = duel.spider(p), fly = s.phase !== OVER && (s.phase === RESOLVE || at.target >= 0 || Math.hypot(at.x - web.x(h), at.y - web.y(h)) > 0.12), to = fly ? at : errands[p] ?? { x: silk.x(h), y: web.y(h) }; sp.walk(to.x, to.y, dt, fly ? (replay ? 7.5 : 2.5) : 1.5);
+      });
+      // Ease into each round's wind. During a match the core moves the silk, so the page's own sway is only for before and after.
+      air.ease += ((playing && s.phase !== OVER ? 0 : 1) - air.ease) * Math.min(1, dt * 5); if (air.ease < 0.002) air.ease = 0;
+      const calm = calmMotion ? 0.3 : 1;
+      for (const k of [0, 1]) { air.base[k] += (s.wind[k] / 100 * 1.1 * calm - air.base[k]) * Math.min(1, dt * 1.6); air.speed[k] = air.base[k] * gust(time / 1000); air.drift[k] += (air.speed[k] + (k ? 0.03 : 0)) * dt; }
+      sound.play("breeze", Math.hypot(...s.wind) / 117);
+      return { web: silk, level: duel.level, insects: bugs(dt), spiders, time: time / 1000, half: half(), air };
+    }
+
+    function line(i) { const a = web.a(i), b = web.b(i); g.beginPath(); g.moveTo(X(silk.x(a)), Y(web.y(a))); g.lineTo(X(silk.x(b)), Y(web.y(b))); g.stroke(); }
+    /** An arrow in the owner's color with a dark edge, so it shows on any background. */
+    function arrow(x, y, dx, dy, long, wide, color) {
+      const nx = -dy, ny = dx, neck = long - wide * 2.4, at = (a, b) => [X(x + dx * a + nx * b), Y(y + dy * a + ny * b)];
+      g.beginPath(); [[0, wide * 0.28], [neck, wide * 0.55], [neck, wide * 1.35], [long, 0], [neck, -wide * 1.35], [neck, -wide * 0.55], [0, -wide * 0.28]].forEach(([a, b], i) => i ? g.lineTo(...at(a, b)) : g.moveTo(...at(a, b))); g.closePath();
+      g.lineJoin = "round"; g.strokeStyle = "rgb(0 0 0 / .7)"; g.lineWidth = 5; g.stroke(); g.fillStyle = color; g.fill();
+    }
+    function drawPull() {
+      const me = s.active, [x, y] = heldAt(), [hx, hy] = homes[me], aim = aimFrom(grab.at, me);
+      const pull = aim ? aim.power / 100 : 0, mix = (a, b) => Math.round(a + (b - a) * pull);
+      const color = `rgb(${mix(235, 255)} ${mix(240, 120)} ${mix(235, 60)})`, d = Math.hypot(hx - x, hy - y) || 1, nx = -(hy - y) / d * 0.09, ny = (hx - x) / d * 0.09;
+      g.globalAlpha = aim ? 1 : 0.35; g.setLineDash(aim ? [] : [8, 10]);
+      // The slingshot: two strands from either side of the center, thinner as they stretch.
+      for (const k of [-1, 1]) for (const [w, c] of [[11 - 3 * pull, "rgb(0 0 0 / .55)"], [7 - 2.5 * pull, color]]) { g.lineWidth = w; g.strokeStyle = c; g.beginPath(); g.moveTo(X(hx + nx * k), Y(hy + ny * k)); g.lineTo(X(x), Y(y)); g.stroke(); }
+      g.setLineDash([]); g.globalAlpha = 1;
+      if (!aim) return;
+      const path = duel.aim(me, grab.kind, aim.angle, aim.power), a = aim.angle * Math.PI / 180, long = 0.45 + 0.75 * pull;
+      // Show only the first part of the flight, so aiming still takes skill.
+      path.slice(1, 8).forEach(([px, py], i) => { if (Math.hypot(px - hx, py - hy) < long + 0.12) return; g.globalAlpha = 1 - i * 0.1; g.fillStyle = INK[me]; g.strokeStyle = "rgb(0 0 0 / .65)"; g.lineWidth = 3; g.beginPath(); g.arc(X(px), Y(py), 9 - i * 0.5, 0, 7); g.stroke(); g.fill(); });
+      g.globalAlpha = 1; arrow(hx, hy, side(me) * Math.cos(a), -Math.sin(a), long, 0.055 + 0.035 * pull, INK[me]);
+    }
+    function draw(list) {
+      g.clearRect(0, 0, canvas.width, canvas.height); g.lineCap = "round"; const under = real();
+      const me = s.active, on = mine(), spot = on && pointer && !grab && !stuckAt(pointer) && !bugAt(pointer) ? sectorAt(pointer) : -1, plan = spot >= 0 ? duel.next(me, spot) : null;
+      const pulse = calmMotion ? 0.6 : 0.42 + 0.28 * Math.sin(now / 330);
+      for (let i = 0; i < web.threadCount; i++) {
+        const owner = duel.owner(i), lit = owner === me && spot >= 0 && duel.sector(i) === spot, gone = web.broken(i);
+        if (gone) {
+          if (!on || owner !== me) continue;
+          if (duel.planned(i)) { if (!lit || plan.job !== THICKEN) continue; g.setLineDash([6, 8]); g.strokeStyle = INK[me]; g.lineWidth = 3; }
+          else { g.strokeStyle = "#ff6f5c"; g.lineWidth = lit ? 4 : 2.4; g.globalAlpha = lit ? 1 : pulse; }
+          // Mark torn silk where it belongs. Its loose ends may have fallen far away.
+          if (duel.planned(i)) line(i); else { const [a, b] = [nest[web.a(i)], nest[web.b(i)]]; g.beginPath(); g.moveTo(X(a[0]), Y(a[1])); g.lineTo(X(b[0]), Y(b[1])); g.stroke(); }
+          g.setLineDash([]); g.globalAlpha = 1; continue;
+        }
+        if (under && !lit) continue;
+        const d = web.danger(i);
+        g.strokeStyle = lit ? INK[owner] : `rgb(${200 + 55 * d} ${214 - 100 * d} ${228 - 180 * d})`;
+        g.lineWidth = WIDTHS[web.kind(i)] * (1 + 0.45 * duel.level(i)) + (lit ? 1 : 0); line(i);
+      }
+      for (let i = 0; i < web.nodeCount; i++) if (web.pinned(i)) { g.fillStyle = INK[i < web.nodeCount / 2 ? 0 : 1]; g.beginPath(); g.arc(X(web.x(i)), Y(web.y(i)), under ? 5 : 9, 0, 7); g.fill(); }
+      if (!under) dust();
+      if (!under) for (const b of list) { g.fillStyle = BUGS[b.kind]; g.strokeStyle = INK[b.stray ? 2 : b.side] ?? "#e8e8dc"; g.lineWidth = 4; g.beginPath(); g.arc(X(b.x), Y(b.y), b.size * SCALE * 0.9, 0, 7); g.fill(); g.stroke(); }
+      if (s.phase === TURN) for (const p of [0, 1]) if (!secret(p)) for (const b of waiting(p)) arrow(b.px + b.dx * 0.13, b.py + b.dy * 0.13, b.dx, b.dy, 0.34, 0.038, INK[p]);
+      if (grab && on) drawPull();
+      if (playing && s.phase !== OVER) drawChase();
+      label(on, spot, plan);
+    }
+    /** Pollen for the plain look: short streaks along the wind. */
+    function dust() {
+      const wide = canvas.width / SCALE + 0.4, tall = canvas.height / SCALE + 0.4, wrap = (v, n) => ((v % n) + n) % n;
+      g.strokeStyle = "#e8cf7e"; g.lineWidth = 4;
+      for (let i = 0; i < 90; i++) {
+        const depth = 0.5 + (i * 0.377 % 1) * 0.8, x = wrap(i * 0.7548 * wide + air.drift[0] * depth, wide) - wide / 2, y = wrap(i * 0.5698 * tall + air.drift[1] * depth, tall) - tall / 2;
+        g.globalAlpha = 0.25 + 0.3 * depth; g.beginPath(); g.moveTo(X(x), Y(y)); g.lineTo(X(x - air.speed[0] * 0.07 * depth) + 0.1, Y(y - air.speed[1] * 0.07 * depth)); g.stroke();
+      }
+      g.globalAlpha = 1;
+    }
+    /** Rings on bugs that need wrapping, the spider's line to her target, and silk earned. */
+    function drawChase() {
+      const over = pointer ? stuckAt(pointer) : null;
+      for (const b of stuck()) {
+        const chased = duel.spider(b.web).target === b.slot, r = (b.radius * FLYING[b.kind] * 1.7 + 0.05) * SCALE, sp = spiders[b.web];
+        if (chased) { g.setLineDash([4, 9]); g.strokeStyle = INK[b.web]; g.lineWidth = 3; g.beginPath(); g.moveTo(X(sp.x), Y(sp.y)); g.lineTo(X(b.x), Y(b.y)); g.stroke(); g.setLineDash([]); }
+        const swell = chased || calmMotion ? 1 : 1 + 0.10 * Math.sin(now / 110);
+        g.lineWidth = 7; g.strokeStyle = "rgb(0 0 0 / .5)"; g.beginPath(); g.arc(X(b.x), Y(b.y), r * swell, 0, 7); g.stroke();
+        g.lineWidth = over?.slot === b.slot ? 5 : 3; g.strokeStyle = chased ? INK[b.web] : "#ff8a5c"; g.globalAlpha = chased ? 0.45 : 0.95; g.beginPath(); g.arc(X(b.x), Y(b.y), r * swell, 0, 7); g.stroke(); g.globalAlpha = 1;
+        if (b.wrap > 0) { g.lineWidth = 6; g.strokeStyle = "#fff"; g.beginPath(); g.arc(X(b.x), Y(b.y), r, -Math.PI / 2, -Math.PI / 2 + b.wrap * 2 * Math.PI); g.stroke(); }
+      }
+      pops = pops.filter(p => now - p.from < 1100);
+      for (const p of pops) {
+        // The other web's silk stays private when you play a bot.
+        if (!versus() && !replay && p.side === 1) continue;
+        const k = (now - p.from) / 1100; g.globalAlpha = 1 - k * k; g.font = "650 40px system-ui, sans-serif"; g.textAlign = "center"; g.lineWidth = 7; g.strokeStyle = "rgb(0 0 0 / .7)"; g.fillStyle = INK[p.side];
+        const at = [X(p.x), Y(p.y - 0.25 - 0.3 * k)], text = `+${[6, 12, 48, 30][p.kind]}`; g.strokeText(text, ...at); g.fillText(text, ...at); g.globalAlpha = 1;
+      }
+    }
+    /** The price or description next to the pointer, and the two first-match hints. */
+    function label(on, spot, plan) {
+      const tag = $("tag"), b = on && pointer && !grab ? bugAt(pointer) : null; let text = null;
+      if (b) text = [b.loaded !== undefined ? `${BUG[b.kind][0]}: drag to re-aim, click to take back` : BUG[b.kind][0], BUG[b.kind][1]];
+      else if (spot >= 0) {
+        const have = s.silk[s.active];
+        text = plan.job === NO_JOB ? ["This section is finished"] : [`${JOBS[plan.job]} · ${plan.cost} silk`, have >= plan.cost ? "" : have ? `You have ${have}, enough for part of it` : "You have no silk left"];
+        if (tapped === spot && plan.job !== NO_JOB && have) text[1] ||= "Tap again to build";
+      } else if (grab?.moved && on) { const aim = aimFrom(grab.at, s.active); if (!aim) text = ["Let go to put it back"]; }
+      tag.hidden = !text;
+      if (text) {
+        const key = text.join("|"); if (tag.dataset.key !== key) { tag.dataset.key = key; tag.replaceChildren(text[0]); if (text[1]) { const e = document.createElement("small"); e.textContent = text[1]; tag.append(e); } }
+        const [x, y] = grab ? heldAt() : pointer, wide = canvas.clientWidth, half = tag.offsetWidth / 2 + 6, px = X(x) / canvas.width * wide, py = Y(y) / canvas.height * canvas.clientHeight;
+        tag.style.left = `${Math.min(Math.max(px, half), wide - half)}px`; tag.style.top = `${Math.max(py, tag.offsetHeight + 22)}px`;
+      }
+      const me = s.active, show = (id, when, x, y) => { const e = $(id); e.hidden = !when; if (when) { [e.style.left, e.style.top] = percent(x, y); e.style.left = `max(${e.offsetWidth / 2 + 8}px, min(${e.style.left}, 100% - ${e.offsetWidth / 2 + 8}px))`; } };
+      show("hintPull", on && !known.pull && !grab && !text, -side(me) * 3.2, 0.92);
+      show("hintBuild", on && known.pull && !known.build && !grab && !text, homes[me][0], homes[me][1] + 0.75);
+      const first = stuck()[0]; show("hintWrap", !known.wrap && !!first, first?.x ?? 0, (first?.y ?? 0) + 0.45);
+      canvas.style.cursor = !grab && pointer && stuckAt(pointer) ? "pointer" : grab ? "grabbing" : b ? "grab" : spot >= 0 && plan.job !== NO_JOB ? "pointer" : "default";
+    }
+
+    /** On a slow computer, lower the picture's sharpness rather than its speed. */
+    let before = 0;
+    function ease() {
+      const took = now - before; before = now;
+      if (took <= 0 || took > 100) return; // a paused or hidden page, not a slow one
+      seen++; if (took > 24) slow++;
+      if (seen < 120) return;
+      if (slow > 60 && scene.options.density > 0.75) scene.options.density = Math.max(0.75, scene.options.density * 0.75);
+      seen = slow = 0;
+    }
+    function frame(time) {
+      now = time; fit();
+      let n = ticks(now) * (replay ? 3 : 1);
+      // Slow the first volley down until you have tried sending your spider.
+      if (!replay && !known.wrap && s.phase === RESOLVE && stuck().length) { crawl += n * 0.35; n = Math.floor(crawl); crawl -= n; }
+      const live = playing && s.phase !== OVER, was = s.phase, me = versus() ? s.active : 0;
+      if (live && n > 0) {
+        // A replay hurries through the time players spent thinking.
+        if (replay && was === TURN) n = Math.min(n * 6, 60);
+        const bots = replay || versus() ? [NO_BOT, NO_BOT] : [NO_BOT, +$("rival").value], before = duel.state().applied;
+        duel.step(n, bots);
+        const next = duel.state();
+        if (replay) for (let i = before; i < next.applied; i++) { const v = duel.move(i); if (v.action === "job") visit(v.player, v.amount); }
+        if (next.silk[me] !== paid || next.applied !== before || next.phase !== was || next.tick % 120 < n) refresh();
+      }
+      sound.follow(web, duel, live, canvas.width / 2 / SCALE);
+      if (live && was === RESOLVE && s.phase !== RESOLVE) {
+        if (s.phase === OVER) {
+          if (s.collapsed) sound.play("collapse", s.winner === DRAW ? 0 : hearAt(1 - s.winner));
+          sound.play(s.winner === DRAW || (!versus() && s.winner === 1) ? "lose" : "win");
+        }
+      }
+      if (replay && s.phase === OVER) {
+        const match = duel.hash() === replay.goal; replay = null; refresh(); say(match ? "The replay matched exactly." : "The replay did not match.", !match, 5000);
+      } else if (botTurn() && now >= botAt) {
+        // One move at a time, so you can follow what it does.
+        const code = duel.bot(+$("rival").value); if (code) duel.end(1);
+        const v = duel.lastMove(); if (v.action === "job") { visit(1, v.amount); sound.play(JOB_SOUND[v.what], hearAt(1)); }
+        refresh(); botAt = now + (v.action === "end" ? 0 : 350);
+      }
+      if (now > toastUntil && $("toast").textContent) $("toast").textContent = "";
+      const pulled = grab?.moved && mine() ? aimFrom(grab.at, s.active) : null; sound.pull(pulled ? pulled.power : null, hearAt(s.active));
+      const picture = shot(now);
+      if (real()) { scene.draw(picture); ease(); }
+      draw(picture.insects); requestAnimationFrame(frame);
+    }
+    const asked = new URLSearchParams(location.search).get("seed");
+    start(asked && Number.isInteger(+asked) && +asked >= 0 && +asked <= 4294967295 ? +asked : crypto.getRandomValues(new Uint32Array(1))[0]);
+    window.demo = { web, duel, busy: () => !!replay, scene: () => scene, shot };
+    requestAnimationFrame(frame);
+  }
+  main().catch(e => { $("error").textContent = `Could not start: ${e.message}`; });
+</script>
+</html>
