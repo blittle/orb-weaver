@@ -118,6 +118,12 @@ pub const SLEEP: u32 = 15
 pub const LAY: u32 = 16
 pub const STOP_LAYING: u32 = 17
 pub const BITE_HIM: u32 = 18
+pub const JOLT: u32 = 19
+
+/// Ticks one jolt keeps the web shaking.
+pub const JOLT_TICKS: u32 = 36
+/// Jolts closer together than this count as one.
+pub const JOLT_GAP: u32 = 12
 
 // Why an order is refused.
 pub const DONE: u32 = 0
@@ -143,7 +149,7 @@ pub const DIVE_TICKS: [u32; 3] = [84, 66, 54]
 pub const KEEN: [f64; 2] = [0.05, 0.19]
 pub const LEAVE_TICKS: u32 = 150
 
-/// 5416 bytes: the walker, sixteen f64 values, thirty-two u32 values, Portia, two more u32 values, the mud dauber, two u32 values, the male, then f64, four u32 and u32 values, and two last f64.
+/// 5432 bytes: the walker, sixteen f64 values, thirty-two u32 values, Portia, two more u32 values, the mud dauber, two u32 values, the male, then f64, four u32 and u32 values, two f64, and Portia's full nerve with two last u32 values.
 @repr(C)
 pub struct Life {
     w: Walker // byte 0
@@ -205,6 +211,9 @@ pub struct Life {
     waned: u32 // 5396, ticks since that ending began
     chill: f64 // 5400, how far the cold has come
     tall: f64 // 5408, how much higher than wide her web is
+    brave: f64 // 5416, the nerve Portia came with
+    jolt: u32 // 5424, ticks left in this jolt, or 0
+    spare: u32 // 5428
 }
 
 pub fn Life.new() -> Life {
@@ -213,7 +222,7 @@ pub fn Life.new() -> Life {
         mend_x: 0.0, mend_y: 0.0, air_x: 0.0, air_y: 0.0, gust: 0.0, carried: 0.0, spent: 0.0, back: 0.0, lean: 0.0
         version: LIFE_VERSION, tick: 0, seed: 0, place: 0, size: 0, phase: BUILDING, clock: 0, fate: ALIVE
         nodes: 0, threads: 0, hub: 0, leaf: 0, first: 0, cursor: 0, rng: 1, doing: IDLE, slot: NONE, work: 0, load: 0
-        shaking: 0, stunned: 0, bird: AWAY, bird_left: 0, next_prey: 0, wasp: 0, birds: 0, caught: [0; 5], slipped: 0, p: Portia.new(), dives: 0, low: 0, m: Dauber.new(), day: FULL_DAY, last: 0, s: Suitor.new(), laid: 0.0, mated: 0, eggs: 0, supper: 0, waned: 0, chill: 0.0, tall: 1.0
+        shaking: 0, stunned: 0, bird: AWAY, bird_left: 0, next_prey: 0, wasp: 0, birds: 0, caught: [0; 5], slipped: 0, p: Portia.new(), dives: 0, low: 0, m: Dauber.new(), day: FULL_DAY, last: 0, s: Suitor.new(), laid: 0.0, mated: 0, eggs: 0, supper: 0, waned: 0, chill: 0.0, tall: 1.0, brave: 0.0, jolt: 0, spare: 0
     }
 }
 
@@ -396,6 +405,7 @@ fn Life.quit(mut l: Life) {
     l.slot = NONE
     l.work = 0
     l.shaking = 0
+    l.jolt = 0
 }
 
 /// Mend torn silk near a point.
@@ -511,14 +521,27 @@ pub fn order(mut l: Life, nodes: [Node], threads: [Thread], prey: [Prey], what: 
         return DONE
     }
     if what == SHAKE_ON {
-        if l.w.mode == ON_LINE || l.in_leaf(nodes) { return NOT_NOW }
+        // Steady shaking is for the male. Portia takes one jolt after another.
+        if l.w.mode == ON_LINE || l.in_leaf(nodes) || l.p.hunting() { return NOT_NOW }
         l.quit()
         l.w.goal = NONE
         l.shaking = 1
         return DONE
     }
+    if what == JOLT {
+        if l.w.mode == ON_LINE || l.in_leaf(nodes) || !l.p.hunting() { return NOT_NOW }
+        let fresh = l.jolt <= JOLT_TICKS - JOLT_GAP
+        if !fresh { return DONE }
+        l.quit()
+        l.w.goal = NONE
+        l.shaking = 1
+        l.jolt = JOLT_TICKS
+        l.p.nerve -= 1.0
+        return DONE
+    }
     if what == SHAKE_OFF {
         l.shaking = 0
+        l.jolt = 0
         return DONE
     }
     if what == EATING_WEB {
@@ -932,6 +955,10 @@ pub fn live(mut l: Life, mut nodes: [Node], mut threads: [Thread], mut prey: [Pr
     let use_up = LIVING * APPETITE[l.size.to_u64()] * (1.0 + 0.06 * l.late()) * if l.in_leaf(nodes) { 0.5 } else { 1.0 }
     if l.w.moving == 1 { use_up += WALKING }
     if l.doing != IDLE && l.doing != EATING && l.work > 0 { use_up += WORKING }
+    if l.jolt > 0 {
+        l.jolt -= 1
+        if l.jolt == 0 { l.shaking = 0 }
+    }
     if l.shaking == 1 {
         use_up += SHAKING
         let h = l.hub.to_u64()

@@ -279,7 +279,9 @@ A jumping spider that hunts other spiders. The bird punishes being seen; Portia 
 
 **Telling her from prey:** her beat is perfectly even, where real prey is uneven, and her place slowly changes.
 
-**Answers:** shake the web for 1.6 to 3.2 seconds and she lets go. Drop when she crouches. Or walk out of reach. She also gives up after 45 seconds.
+**Answers:** tap her again and again. Each tap is one jolt of the web, and she lets go after 8 to 13. Whenever the web goes still she wins back nerve worth two jolts a second, so stopping undoes the work. Taps closer than a tenth of a second count as one. She can't creep during a jolt, but once she crouches there is rarely time to finish, so drop then. Or walk out of reach. She also gives up after 45 seconds.
+
+In scripted play it took about 1.8 seconds at 6 taps a second, 2.8 at 4, 4 at 3, and 8.5 at 2. Two taps a second begun only when she is close is too slow, and she pounces (measured with a slightly less stubborn Portia).
 
 From arrival to crouch took 11 to 21 seconds with the orb weaver at the center, and at least 23 in the leaf. In 54 scripted days each, a spider that hid from the bird but ignored Portia was caught 48 times, and one that shook and dropped was never caught.
 

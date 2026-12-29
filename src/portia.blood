@@ -22,14 +22,16 @@ pub const BARE_PACE: f64 = 0.045
 /// Ticks between plucks when she plays a gnat or a beetle. Real prey never keeps such even time.
 pub const LIGHT_BEAT: u32 = 30
 pub const HEAVY_BEAT: u32 = 132
-/// Seconds of shaking she can stand are drawn from this range.
-pub const NERVE: [f64; 2] = [1.6, 3.2]
+/// How many jolts she can stand is drawn from this range.
+pub const NERVE: [f64; 2] = [8.0, 13.0]
+/// Jolts' worth of nerve she wins back in a second once the web is still.
+pub const RECOVERY: f64 = 2.0
 
 /// 1688 bytes: her walker, then one f64 and eight u32 values.
 @repr(C)
 pub struct Portia {
     w: Walker // byte 0
-    nerve: f64 // 1648, seconds of shaking she will still put up with
+    nerve: f64 // 1648, jolts she will still put up with
     state: u32 // 1656
     left: u32 // 1660, ticks left in this state
     plucks: u32 // 1664, plucks so far
@@ -43,6 +45,9 @@ pub struct Portia {
 pub fn Portia.new() -> Portia {
     Portia { w: Walker.new(), nerve: 0.0, state: GONE, left: 0, plucks: 0, beat: 0, guise: GNAT, visits: 0, due: NONE, door: 0 }
 }
+
+/// She is on the web and after the orb weaver.
+pub fn Portia.hunting(p: Portia) -> bool { p.state == STALKING || p.state == CROUCHING }
 
 /// She comes in where silk meets a branch, on the far side from the leaf.
 fn far_door(l: Life, nodes: [Node], threads: [Thread]) -> u32 {
@@ -115,6 +120,7 @@ pub fn stalk(mut l: Life, mut nodes: [Node], threads: [Thread], prey: [Prey]) ->
         l.p.beat = 60
         l.p.guise = if l.pick(2) == 0 { GNAT } else { BEETLE }
         l.p.nerve = l.range(NERVE[0], NERVE[1])
+        l.brave = l.p.nerve
         l.p.due = if l.p.visits < 2 && ((l.place == 2 && l.day > 3) || l.day > FULL_DAY + 2) { l.clock + (l.range(38.0, 50.0) * 120.0).to_u32() } else { NONE }
         return false
     }
@@ -131,7 +137,7 @@ pub fn stalk(mut l: Life, mut nodes: [Node], threads: [Thread], prey: [Prey]) ->
             return false
         }
     } else {
-        if l.shaking == 1 { l.p.nerve -= DT }
+        if l.shaking == 0 && l.p.nerve > 0.0 { l.p.nerve = std.f64.min(l.p.nerve + RECOVERY * DT, l.brave) }
         if l.p.nerve <= 0.0 || l.bird != AWAY || l.phase != DAY || (l.p.left == 0 && l.p.state == STALKING) {
             l.p.go_away(nodes, threads)
             return false

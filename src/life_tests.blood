@@ -277,15 +277,42 @@ test "dropping saves her from a crouching Portia, and shaking drives Portia off"
         if d.life.phase != DAY { break }
         let was = d.life.p.state
         d.run(1)
-        if shake && was == GONE && d.life.p.state == STALKING { assert d.order(SHAKE_ON, 0) == DONE }
+        if shake && d.life.p.hunting() && i % 24 == 0 { assert d.order(JOLT, 0) == DONE }
         if !shake && was == STALKING && d.life.p.state == CROUCHING { assert d.order(DROP_DOWN, 0) == DONE }
         if was != GONE && d.life.p.state == GONE {
             done += 1
-            if shake { let _ = d.order(SHAKE_OFF, 0) } else { let _ = d.order(CLIMB_UP, 0) }
+            if !shake { let _ = d.order(CLIMB_UP, 0) }
         }
         assert d.life.fate != POUNCED
     }
     assert done > 0
+}
+
+@tag("life")
+test "one jolt never drives Portia off, and she wins her nerve back" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 77, 2, 1, 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    d.life.m.due = NONE
+    let _ = d.order(GO_HUB, 0)
+    for i in 0..17000 {
+        d.life.energy = 60.0
+        d.life.bird = AWAY
+        d.life.bird_left = 5000
+        if d.life.phase != DAY { break }
+        d.run(1)
+        if d.life.p.state == STALKING {
+            assert d.order(JOLT, 0) == DONE
+            assert d.order(JOLT, 0) == DONE
+            // Two at once count as one.
+            assert d.life.p.nerve > d.life.brave - 1.5
+            d.run(JOLT_TICKS + 90)
+            assert d.life.shaking == 0
+            assert d.life.p.hunting()
+            assert d.life.p.nerve > d.life.brave - 0.01
+            return
+        }
+    }
+    assert false
 }
 
 @tag("life")

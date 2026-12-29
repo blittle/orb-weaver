@@ -92,13 +92,13 @@ export function openWorld(web) {
   };
 }
 
-const LIFE = 5416, MALE = 3688, DAUBER = 3600, PORTIA = 1904;
+const LIFE = 5432, MALE = 3688, DAUBER = 3600, PORTIA = 1904;
 const LIFE_F = ["energy", "eaten", "rate", "notice", "keen", "aimX", "aimY", "mendX", "mendY", "airX", "airY", "gust", "carried", "spent", "back", "lean"];
 const LIFE_U = ["version", "tick", "seed", "place", "size", "phase", "clock", "fate", "nodes", "threads", "hub", "leaf", "first", "cursor", "rng", "doing", "slot", "work", "load", "shaking", "stunned", "bird", "birdLeft", "nextPrey", "wasp", "birds", "gnat", "moth", "beetle", "butterfly", "wasps", "slipped"];
 export const TEMP = 3, SIGNAL = 4, TWIG = 5;
 export const NONE = 4294967295;
 /** What she can be told to do. The numbers come from src/life.blood. */
-export const DO = { VISIT: 0, WRAP: 1, BITE: 2, CUT: 3, EAT: 4, FETCH: 5, MEND: 6, EAT_WEB: 7, HUB: 8, LEAF: 9, DROP: 10, CLIMB: 11, SHAKE: 12, STILL: 13, STOP_BUILDING: 14, SLEEP: 15, LAY: 16, STOP_LAYING: 17, BITE_HIM: 18 };
+export const DO = { VISIT: 0, WRAP: 1, BITE: 2, CUT: 3, EAT: 4, FETCH: 5, MEND: 6, EAT_WEB: 7, HUB: 8, LEAF: 9, DROP: 10, CLIMB: 11, SHAKE: 12, STILL: 13, STOP_BUILDING: 14, SLEEP: 15, LAY: 16, STOP_LAYING: 17, BITE_HIM: 18, JOLT: 19 };
 export const BUILDING = 0, DAY = 1, DUSK = 2, NIGHT = 3;
 export const ABSENT = 0, COURTING = 1, NEARING = 2, MATING = 3, THIEVING = 4, FLEEING = 5;
 export const QUIET = 0, COMING = 1, SEARCHING = 2, CHASING = 3, GOING = 4;
@@ -129,7 +129,7 @@ export function openLife(web) {
     /** The mud dauber that hunts her. */
     dauber: () => ({ x: f(DAUBER), y: f(DAUBER + 8), vx: f(DAUBER + 16), vy: f(DAUBER + 24), eye: f(DAUBER + 48), state: u(DAUBER + 56), left: u(DAUBER + 60), visits: u(DAUBER + 64), due: u(DAUBER + 68), locked: u(DAUBER + 72) }),
     /** The jumping spider that hunts her. */
-    portia: () => ({ x: f(PORTIA), y: f(PORTIA + 8), line: f(PORTIA + 32), hanging: u(PORTIA + 72) === 1, tie: u(PORTIA + 84), moving: u(PORTIA + 108) === 1, nerve: f(PORTIA + 1648), ...Object.fromEntries(["state", "left", "plucks", "beat", "guise", "visits", "due", "door"].map((k, i) => [k, u(PORTIA + 1656 + i * 4)])) }),
+    portia: () => ({ x: f(PORTIA), y: f(PORTIA + 8), line: f(PORTIA + 32), hanging: u(PORTIA + 72) === 1, tie: u(PORTIA + 84), moving: u(PORTIA + 108) === 1, nerve: f(PORTIA + 1648), brave: f(5416), ...Object.fromEntries(["state", "left", "plucks", "beat", "guise", "visits", "due", "door"].map((k, i) => [k, u(PORTIA + 1656 + i * 4)])) }),
     way: node => u(112 + node * 4),
     step(ticks) { let left = ticks; while (left > 0) { const n = core.life_step(...all(), prey, maxPrey, left); if (!n) break; left -= n; } },
     /** Orders return 0 when accepted. Accepted ones are logged with their tick. */

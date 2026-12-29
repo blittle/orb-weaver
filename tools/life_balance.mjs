@@ -5,6 +5,8 @@ globalThis.fetch = async () => new Response(fs.readFileSync("web/web.wasm"), { h
 const { loadCore, openLife, ABSENT, COURTING, NEARING, MATING, FLEEING, DO, NONE, BUILDING, DUSK, NIGHT, QUIET, COMING, SEARCHING, CHASING, GOING, GONE, STALKING, CROUCHING, AWAY, WARNING, WATCHING, STRIKING, LEAVING } = await import(pathToFileURL(process.cwd() + "/web/core.js"));
 const web = await loadCore(), L = openLife(web), FOOD = [2, 6, 14, 10, 12];
 /** Each style acts every half second, about as fast as a person. */
+/** Ticks between the scripted player's taps on Portia. */
+const TAP = +(process.env.TAP ?? 24);
 function day(seed, wanted, number = 5, energy = 60, size = span, mated = false, keep = null) {
   let style = wanted;
   L.start(seed, place, size, number, energy, mated, +(process.env.TALL ?? 1));
@@ -51,8 +53,8 @@ function day(seed, wanted, number = 5, energy = 60, size = span, mated = false, 
     if (((style === "mixed" || style === "late") || wild) && (q.state === STALKING || q.state === CROUCHING)) {
       if (q.state === CROUCHING) { if (!w.hanging) L.order(DO.DROP); at = null; continue; }
       const gap = Math.hypot(q.x - w.x, q.y - w.y);
-      if (s.shaking) continue; if (w.stay) { L.order(DO.CLIMB); continue; }
-      if (!w.hanging && gap < 1.0) { if (L.order(DO.SHAKE)) L.order(DO.HUB); at = null; continue; }
+      if (w.stay) { L.order(DO.CLIMB); continue; }
+      if (!w.hanging && gap < 1.0) { if (L.order(DO.JOLT)) L.order(DO.HUB); else for (let k = 0; k < 6 && L.portia().state === STALKING; k++) { L.step(TAP); L.order(DO.JOLT); } at = null; continue; }
     } else if (s.shaking) L.order(DO.STILL);
     if (((style === "mixed" || style === "late") || wild) && w.stay) L.order(DO.CLIMB);
     if (at === "hide") { L.order(DO.CLIMB); at = null; }
