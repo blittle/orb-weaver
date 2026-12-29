@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orb-weaver: the spider</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 24px auto; max-width: 760px; padding: 0 16px; background: #12161c; color: #dfe5ec; }
+  canvas { width: 100%; aspect-ratio: 1; background: #1a2029; border-radius: 8px; display: block; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center; margin: 16px 0; }
+  label { display: flex; gap: 8px; align-items: center; }
+  .wide { flex: 1 1 240px; } input[type=range] { flex: 1; min-width: 80px; accent-color: #f2b45c; }
+  input[type=number] { font: inherit; width: 8.5em; padding: 6px 8px; border: 1px solid #566475; border-radius: 6px; background: #1a2029; color: inherit; }
+  button { font: inherit; padding: 6px 14px; border: 1px solid #566475; border-radius: 6px; background: #262e39; color: inherit; cursor: pointer; }
+  a { color: #9cc4f0; } .ok { color: #7fd69b; } .bad { color: #ff8f80; } code { overflow-wrap: anywhere; }
+</style>
+<h1>The spider</h1>
+<canvas id="view" width="1440" height="1440"></canvas>
+<p id="status" role="status"></p>
+<div class="controls">
+  <label>Seed <input id="seed" type="number" min="0" max="4294967295" step="1" value="1"></label>
+  <button id="random">Random seed</button>
+  <button id="again">Spin again</button>
+  <button id="skip">Finish now</button>
+</div>
+<div class="controls">
+  <label class="wide">Spinning time <input id="time" type="range" min="3" max="60" value="15"> <output id="timeOut">15 s</output></label>
+  <label class="wide">Load on hub <input id="load" type="range" min="0" max="8" step="0.25" value="0" disabled> <output id="loadOut">0</output></label>
+</div>
+<p>Native and browser webs: <output id="check"></output></p>
+<p><a href="look.html">Realistic look test</a> · <a href="small.html">Hand-built web</a> · <a href="spring.html">Single spring</a></p>
+<p id="error" class="bad" role="alert"></p>
+<script type="module">
+  import { loadCore, ticker } from "./core.js";
+  const $ = id => document.getElementById(id);
+  // The native test in src/spider_tests.blood asserts this same value.
+  const NATIVE = 5170618239539222286n;
+  const WIDTHS = [4.5, 3, 1.8], PHASES = ["Laying the frame", "Laying the radii", "Laying the sticky spiral"];
+
+  async function main() {
+    const web = await loadCore();
+    const same = BigInt.asUintN(64, web.core.check_spider()) === NATIVE;
+    $("check").value = same ? "identical" : "different";
+    $("check").className = same ? "ok" : "bad";
+
+    const canvas = $("view"), g = canvas.getContext("2d"), SCALE = 400;
+    const X = i => canvas.width / 2 + web.x(i) * SCALE, Y = i => canvas.height / 2 + 40 + web.y(i) * SCALE;
+    let ends = [], total = 0, walked = 0, spinning = false, ticks, last;
+
+    function spin() {
+      const seed = Number($("seed").value);
+      if (!Number.isInteger(seed) || seed < 0 || seed > 4294967295) { $("status").textContent = "Use a whole number from 0 to 4294967295."; return; }
+      if (!web.spin({ seed })) throw new Error("the core refused to spin the web");
+      // The spider walks every thread in order at a steady speed.
+      ends = []; total = 0;
+      for (let i = 0; i < web.threadCount; i++) {
+        total += Math.hypot(web.x(web.b(i)) - web.x(web.a(i)), web.y(web.b(i)) - web.y(web.a(i)));
+        ends.push(total);
+      }
+      walked = 0; spinning = true; last = undefined;
+      $("load").value = 0; $("loadOut").value = "0"; $("load").disabled = true; $("skip").disabled = false;
+    }
+    function release() {
+      spinning = false; walked = total; ticks = ticker();
+      $("load").disabled = false; $("skip").disabled = true;
+    }
+    $("seed").onchange = $("again").onclick = spin;
+    $("random").onclick = () => { $("seed").value = crypto.getRandomValues(new Uint32Array(1))[0]; spin(); };
+    $("skip").onclick = release;
+    $("time").oninput = e => { $("timeOut").value = `${e.target.value} s`; };
+    $("load").oninput = e => { if (web.load(web.hub, Number(e.target.value))) $("loadOut").value = e.target.value; };
+    window.demo = { web, state: () => ({ spinning, walked, total }) };
+
+    function frame(now) {
+      if (spinning) {
+        last ??= now;
+        walked += Math.min(Math.max(now - last, 0) / 1000, 0.1) * total / Number($("time").value);
+        last = now;
+        if (walked >= total) release();
+      } else { const n = ticks(now); if (n) web.step(n); }
+
+      g.clearRect(0, 0, canvas.width, canvas.height);
+      g.lineCap = "round";
+      let spider, laid = 0, broken = 0, kind = 0;
+      for (let i = 0; i < web.threadCount; i++) {
+        const start = i ? ends[i - 1] : 0;
+        if (spinning && start >= walked) break;
+        kind = web.kind(i); laid = web.strand(i) + 1;
+        if (web.broken(i)) { broken++; continue; }
+        const part = spinning ? Math.min((walked - start) / (ends[i] - start), 1) : 1;
+        const ax = X(web.a(i)), ay = Y(web.a(i));
+        const bx = ax + (X(web.b(i)) - ax) * part, by = ay + (Y(web.b(i)) - ay) * part;
+        const d = web.danger(i);
+        g.strokeStyle = `rgb(${200 + 55 * d} ${214 - 100 * d} ${228 - 180 * d})`;
+        g.lineWidth = WIDTHS[kind];
+        g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
+        spider = [bx, by];
+      }
+      for (let i = 0; i < web.nodeCount; i++) if (web.pinned(i)) {
+        g.fillStyle = "#8795a6"; g.beginPath(); g.arc(X(i), Y(i), 10, 0, 7); g.fill();
+      }
+      const load = web.carried(web.hub);
+      if (load) { g.fillStyle = "#f2b45c"; g.beginPath(); g.arc(X(web.hub), Y(web.hub), 12 + 14 * Math.sqrt(load), 0, 7); g.fill(); }
+      if (spinning && spider) { g.fillStyle = "#e88a6a"; g.beginPath(); g.arc(...spider, 14, 0, 7); g.fill(); }
+      $("status").textContent = spinning
+        ? `${PHASES[kind]}: strand ${laid} of ${web.strands}`
+        : `Finished: ${web.strands} strands, ${web.threadCount} threads, ${broken} broken`;
+      requestAnimationFrame(frame);
+    }
+    spin();
+    requestAnimationFrame(frame);
+  }
+  main().catch(e => { $("error").textContent = `Could not start: ${e.message}`; });
+</script>
+</html>

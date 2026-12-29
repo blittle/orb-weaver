@@ -1,0 +1,401 @@
+namespace orbweaver
+
+fn total(xs: [u32; 2]) -> u32 { xs[0] + xs[1] }
+
+@tag("rules")
+test "both players start equal" (seed: u64) {
+    let m = Match.new((seed * 7919).to_u32())
+    let d = m.duel.clone()
+    assert d.phase == TURN && d.round == 1 && d.winner == UNDECIDED
+    assert d.silk[0] == START_SILK && d.silk[1] == START_SILK
+    assert d.spokes[0] == d.spokes[1] && d.spokes[0] >= 15
+    assert d.condition[0] == 1000 && d.condition[1] == 1000
+    assert !d.is_down(0) && !d.is_down(1)
+    for k in 0..3 { assert d.hands[k] == d.hands[k + 3] }
+    assert d.hands[0] + d.hands[1] + d.hands[2] == HAND
+    for s in 0..SECTORS {
+        assert quote(m.threads, blueprint(d.seed), 0, THICKEN, s) == quote(m.threads, blueprint(d.seed), 1, THICKEN, s)
+    }
+}
+
+@tag("rules")
+test "each round gives both players one turn, always in the same order" {
+    let m = Match.new(3)
+    assert m.submit(0, DO_END, 0, 0, 0) == NOT_YOUR_TURN
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    assert m.duel.phase == TURN && m.duel.active == 0
+    assert m.submit(1, DO_END, 0, 0, 0) == NOT_YOUR_TURN
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    assert m.duel.phase == RESOLVE
+    assert m.submit(0, DO_END, 0, 0, 0) == NOT_YOUR_TURN
+    m.resolve()
+    assert m.duel.phase == TURN && m.duel.round == 2 && m.duel.first == 1 && m.duel.active == 1
+    assert m.duel.silk[0] == START_SILK + INCOME && m.duel.silk[1] == START_SILK + INCOME
+}
+
+@tag("rules")
+test "refused moves change nothing" {
+    let m = Match.new(3)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    let before = m.hash()
+    assert m.submit(2, DO_END, 0, 0, 0) == BAD_MOVE
+    assert m.submit(0, 5, 0, 0, 0) == BAD_MOVE
+    assert m.submit(0, DO_JOB, 3, 0, 0) == BAD_MOVE
+    assert m.submit(0, DO_JOB, THICKEN, 0, SECTORS) == BAD_MOVE
+    assert m.submit(0, DO_JOB, REPAIR, 0, 0) == NOTHING_TO_DO
+    assert m.submit(0, DO_THROW, 3, 0, 50) == BAD_MOVE
+    assert m.submit(0, DO_THROW, GNAT, 76, 50) == BAD_MOVE
+    assert m.submit(0, DO_THROW, GNAT, 0, 0) == BAD_MOVE
+    assert m.submit(0, DO_THROW, GNAT, 0, 101) == BAD_MOVE
+    m.duel.silk[0] = 0
+    assert m.submit(0, DO_JOB, REINFORCE, 0, 0) == NO_SILK
+    m.duel.silk[0] = START_SILK
+    m.duel.hands[2] = 0
+    assert m.submit(0, DO_THROW, BEETLE, 0, 50) == NOT_IN_HAND
+    m.duel.hands[2] = m.duel.hands[5]
+    assert m.duel.moves == 1
+    assert m.hash() == before
+}
+
+@tag("rules")
+test "insects fly through the thrower's own web" {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    m.no_strays()
+    m.duel.hands = [0, 0, 4, 0, 0, 0]
+    for _ in 0..4 { assert m.submit(0, DO_THROW, BEETLE, 10, 100) == OK }
+    assert m.submit(0, DO_THROW, BEETLE, 10, 100) == NOT_IN_HAND
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    m.resolve()
+    let torn: [u32; 2] = [0; 2]
+    for i in 0..m.threads.len() {
+        if m.threads[i].spun == 1 { torn[m.threads[i].owner.to_u64()] += m.threads[i].broken }
+    }
+    assert torn[0] == 0
+    assert torn[1] > 0
+}
+
+@tag("rules")
+test "only a wrapped bug pays, and it pays the web's owner" {
+    let paid: [u32; 2] = [0, 0]
+    let cut: [u32; 2] = [0, 0]
+    for pass in 0..2 {
+        let m = caught_moth()
+        let before = broken_count(m.threads)
+        if pass == 1 { assert m.submit(1, DO_WRAP, 0, 0, 0) == OK }
+        m.resolve()
+        assert m.duel.phase == TURN
+        for _ in 0..400 { m.tick() }
+        assert m.duel.gain[0] == 0
+        assert m.duel.silk[1] == START_SILK + INCOME + m.duel.gain[1]
+        assert m.duel.earned[1] == m.duel.gain[1]
+        paid[pass] = m.duel.gain[1]
+        cut[pass] = broken_count(m.threads) - before
+    }
+    assert paid[0] == 0 && paid[1] == CATCH_SILK[1]
+    // Left alone, it bites through more silk than when it is wrapped.
+    assert cut[0] > cut[1]
+}
+
+fn broken_count(threads: [Thread]) -> u32 {
+    let n: u32 = 0
+    for i in 0..threads.len() { n += threads[i].broken }
+    n
+}
+
+/// A volley paused at the moment player 0's moth sticks in player 1's web.
+fn caught_moth() -> Match {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    m.duel.hands = [0, 1, 0, 0, 0, 0]
+    m.no_strays()
+    assert m.submit(0, DO_THROW, MOTH, 12, 60) == OK
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    // Nothing to wrap until it sticks.
+    assert m.submit(1, DO_WRAP, 0, 0, 0) == NOTHING_TO_DO
+    while m.duel.phase == RESOLVE && !m.prey[0].is_loose(1) { m.tick() }
+    assert m.duel.phase == RESOLVE
+    m
+}
+
+@tag("rules")
+test "a spider wraps only her own web's bugs, and keeps her progress" {
+    let m = caught_moth()
+    assert m.submit(0, DO_WRAP, 0, 0, 0) == NOTHING_TO_DO
+    assert m.submit(1, DO_WRAP, 99, 0, 0) == BAD_MOVE
+    assert m.submit(1, DO_WRAP, 0, 0, 0) == OK
+    assert m.submit(1, DO_WRAP, 0, 0, 0) == NOTHING_TO_DO
+    assert m.submit(1, DO_END, 0, 0, 0) == NOT_YOUR_TURN
+    let last_x = m.duel.spider_x[1]
+    let last_y = m.duel.spider_y[1]
+    let wrapped: u32 = 0
+    while m.duel.target[1] == 0 {
+        m.tick()
+        assert m.prey[0].wrap >= wrapped
+        wrapped = m.prey[0].wrap
+        let dx = m.duel.spider_x[1] - last_x
+        let dy = m.duel.spider_y[1] - last_y
+        assert std.f64.sqrt(dx * dx + dy * dy) <= SPIDER_SPEED * DT * 1.000001
+        last_x = m.duel.spider_x[1]
+        last_y = m.duel.spider_y[1]
+    }
+    assert m.prey[0].is_wrapped() && m.duel.gain[1] == CATCH_SILK[1]
+    assert m.submit(1, DO_WRAP, 0, 0, 0) == NOTHING_TO_DO
+}
+
+@tag("rules")
+test "a volley ends early once nothing is loose" {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    m.no_strays()
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    m.resolve()
+    assert m.duel.phase == TURN && m.duel.tick == QUIET_TICKS
+}
+
+@tag("rules")
+test "a web with nothing left loses" {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    for i in 0..m.threads.len() { if m.threads[i].owner == 1 { snap(mut m.threads[i]) } }
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    m.resolve()
+    assert m.duel.phase == OVER && m.duel.winner == 0 && m.duel.collapsed == 1
+    assert m.submit(0, DO_END, 0, 0, 0) == NOT_YOUR_TURN
+}
+
+@tag("rules")
+test "a quiet match ends in a draw after the last round" {
+    let m = Match.new(6)
+    let ended: u32 = 0
+    while m.duel.phase != OVER {
+        // Wind and strays could leave one web slightly worse off.
+        m.no_strays()
+        m.duel.wind = [0; 2]
+        assert m.submit(m.duel.active, DO_END, 0, 0, 0) == OK
+        ended += 1
+        m.resolve()
+    }
+    assert ended == ROUNDS * 2
+    assert m.duel.winner == DRAW && m.duel.collapsed == 0
+}
+
+@tag("duel")
+test "random matches keep honest books and replay exactly" (seed: u64) {
+    let m = Match.new((seed + 100).to_u32())
+    let r = rng_for(seed)
+    while m.duel.phase != OVER {
+        let round = m.duel.round
+        m.random_turn(mut r)
+        assert is_finite_web(Web { nodes: m.nodes.clone(), threads: m.threads.clone() })
+        // Silk only comes from income and catches.
+        let had = 2 * (START_SILK + INCOME * ROUNDS) + total(m.duel.earned)
+        assert total(m.duel.silk) <= had
+        assert m.duel.round >= round && m.duel.round <= ROUNDS
+        // Webs are judged when a volley ends. Bugs left in them can still do harm after that.
+        if m.duel.round > round {
+            for p in 0..2 { assert !m.duel.is_down(p) && m.duel.condition[p] <= 1000 }
+        }
+    }
+    assert m.duel.winner != UNDECIDED
+    let end = m.hash()
+    let moves = m.duel.moves
+    while m.nodes.len() < MAX_NODES * 2 { m.nodes.push(Node.at(0.0, 0.0, 0)) }
+    while m.threads.len() < MAX_THREADS * 2 { m.threads.push(m.threads[0].clone()) }
+    let ok = rewind_duel(mut m.duel, mut m.nodes, mut m.threads, mut m.prey)
+    assert ok
+    m.nodes.truncate(m.duel.nodes.to_u64())
+    m.threads.truncate(m.duel.threads.to_u64())
+    assert m.submit(0, DO_END, 0, 0, 0) == IN_REPLAY
+    while m.duel.phase != OVER { m.tick() }
+    assert m.duel.applied == moves && m.duel.phase == OVER
+    assert m.hash() == end
+}
+
+@tag("duel")
+test "mirrored play gives mirrored results" (seed: u64) {
+    // The same turns from both seats must end in an exact tie.
+    let m = Match.new((seed + 300).to_u32())
+    let r = rng_for(seed)
+    let rounds: u32 = 0
+    while rounds < 3 && m.duel.phase == TURN {
+        m.no_strays()
+        m.duel.wind = [0; 2]
+        let job = r.pick(3)
+        let sector = r.pick(SECTORS)
+        let angle = r.pick(30).to_i32()
+        let power = 50 + r.pick(51)
+        for _ in 0..2 {
+            let me = m.duel.active
+            let _ = m.submit(me, DO_JOB, job, 0, sector)
+            for kind in 0..3 { let _ = m.submit(me, DO_THROW, kind.to_u32(), angle, power) }
+            let _ = m.submit(me, DO_END, 0, 0, 0)
+        }
+        m.resolve()
+        rounds += 1
+    }
+    assert rounds > 0
+    assert m.duel.silk[0] == m.duel.silk[1]
+    assert m.duel.earned[0] == m.duel.earned[1]
+    assert m.duel.spokes[0] == m.duel.spokes[1]
+    assert m.duel.drop[0] == m.duel.drop[1]
+    assert m.duel.condition[0] == m.duel.condition[1]
+}
+
+@tag("rules")
+test "a refused repair does not straighten the web for free" {
+    let y = Yard.new(9)
+    let r = Rng.new(5)
+    y.batter(mut r, 6)
+    let before = y.hash()
+    for s in 0..SECTORS { assert y.do_job(1, REPAIR, s, 0) == 0 }
+    assert y.hash() == before
+}
+
+@tag("rules")
+test "the page and the core agree on the duel layout" {
+    assert std.mem.size_of<Duel>() == 200
+    assert std.mem.size_of<DuelMove>() == 24
+}
+
+@tag("rules")
+test "a random match gives the recorded result, bit for bit" {
+    assert duel_check() == 17725214037894344801
+}
+
+@tag("rules")
+test "a web collapses when its hub sags too far" {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    // Player 1 keeps every thread, but its hub ends the round far below its place.
+    let hub = (m.duel.hub + m.duel.nodes / 2).to_u64()
+    for i in 0..m.threads.len() { if m.threads[i].owner == 1 { m.threads[i].limit = 100.0 } }
+    m.nodes[hub].load = 40.0
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    m.resolve()
+    assert m.duel.drop[1] > MAX_DROP && m.duel.spokes[1] >= MIN_SPOKES
+    assert m.duel.winner == 0 && m.duel.collapsed == 1
+}
+
+@tag("rules")
+test "the web in better condition wins the last round" {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    m.no_strays()
+    m.duel.round = ROUNDS
+    m.duel.earned = [0, 500]
+    let i = m.threads.len() - 1
+    while m.threads[i].broken == 1 { i -= 1 }
+    snap(mut m.threads[i])
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    m.resolve()
+    assert m.duel.condition[1] < m.duel.condition[0]
+    assert m.duel.phase == OVER && m.duel.winner == 0 && m.duel.collapsed == 0
+}
+
+@tag("rules")
+test "taking a throw back is the same as never choosing it" {
+    let hashes: Vec<u64> = []
+    for pass in 0..2 {
+        let m = Match.new(6)
+        m.duel.hands = [2, 1, 1, 1, 0, 0]
+        assert m.submit(1, DO_THROW, GNAT, 10, 60) == OK
+        assert m.submit(1, DO_END, 0, 0, 0) == OK
+        assert m.submit(0, DO_THROW, GNAT, 10, 90) == OK
+        if pass == 0 { assert m.submit(0, DO_THROW, MOTH, 20, 70) == OK }
+        assert m.submit(0, DO_THROW, BEETLE, 8, 100) == OK
+        if pass == 0 {
+            assert m.submit(0, DO_UNDO, 2, 0, 0) == OK
+            assert m.duel.hands[1] == 1 && m.duel.loaded[0] == 2
+            assert m.submit(0, DO_UNDO, 2, 0, 0) == BAD_MOVE
+        }
+        // Nobody can take back someone else's throw.
+        assert m.submit(0, DO_UNDO, 0, 0, 0) == BAD_MOVE
+        assert m.submit(0, DO_UNDO, 99, 0, 0) == BAD_MOVE
+        assert m.submit(0, DO_END, 0, 0, 0) == OK
+        m.resolve()
+        hashes.push(hash_web(m.nodes, m.threads, HASH_START))
+    }
+    assert hashes[0] == hashes[1]
+}
+
+@tag("rules")
+test "one click mends, then strengthens, then adds spiral" {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    let plan = blueprint(m.duel.seed)
+    let cut: u64 = 0
+    while plan.sector(cut) != 0 || m.threads[cut].kind != SPIRAL || m.threads[cut].broken == 1 { cut += 1 }
+    snap(mut m.threads[cut])
+    let order: Vec<u32> = []
+    for _ in 0..12 {
+        m.duel.silk[0] = 1000
+        let job = next_job(m.threads, plan, 0, 0)
+        if job != NO_JOB {
+            assert m.submit(0, DO_JOB, job, 0, 0) == OK
+            order.push(job)
+        }
+    }
+    assert order[0] == REPAIR && order[1] == REINFORCE && order[2] == REINFORCE && order[3] == THICKEN
+    assert next_job(m.threads, plan, 0, 0) == NO_JOB
+}
+
+@tag("rules")
+test "health runs from full to zero as a web fails" {
+    let m = Match.new(6)
+    assert m.duel.health(0) >= 90
+    m.duel.drop[0] = MAX_DROP
+    assert m.duel.health(0) >= 1 && m.duel.health(0) < 5
+    m.duel.drop[0] = MAX_DROP + 1
+    assert m.duel.health(0) == 0
+    m.duel.drop[0] = 0
+    m.duel.spokes[0] = MIN_SPOKES
+    assert m.duel.health(0) > 0 && m.duel.health(0) < 20
+}
+
+@tag("rules")
+test "the end of a round leaves bugs, silk, and spiders as they were" {
+    let m = caught_moth()
+    let x = 0.0
+    let vx = 0.0
+    let hub = (m.duel.hub + m.duel.nodes / 2).to_u64()
+    while m.duel.phase == RESOLVE {
+        x = m.prey[0].x
+        vx = m.nodes[hub].vx
+        m.tick()
+    }
+    assert m.duel.phase == TURN && m.duel.round == 2
+    assert m.prey[0].is_loose(1) && std.f64.abs(m.prey[0].x - x) < 0.02
+    assert std.f64.abs(m.nodes[hub].vx - vx) < 0.05
+    // It can still be wrapped, and pays.
+    let had = m.duel.silk[1]
+    assert m.submit(1, DO_WRAP, 0, 0, 0) == OK
+    while m.duel.target[1] == 0 { m.tick() }
+    assert m.duel.silk[1] == had + CATCH_SILK[1]
+}
+
+@tag("rules")
+test "a bug nobody wraps gets away and pays nothing" {
+    let m = caught_moth()
+    m.resolve()
+    let had = m.duel.silk
+    let t: u32 = 0
+    while m.prey[0].state != EMPTY && t < 2400 {
+        m.no_strays()
+        m.tick()
+        t += 1
+    }
+    assert t < 2400 && m.duel.phase == TURN
+    assert m.duel.silk[0] == had[0] && m.duel.silk[1] == had[1]
+}
+
+@tag("rules")
+test "firing again scares off bugs left from the last volley" {
+    let m = caught_moth()
+    m.resolve()
+    assert m.prey[0].is_loose(1)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    assert m.prey[0].is_loose(1)
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    assert m.duel.phase == RESOLVE && !m.prey[0].is_loose(1) && m.prey[0].clear == 2
+}

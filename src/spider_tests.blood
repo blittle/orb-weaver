@@ -1,0 +1,160 @@
+namespace orbweaver
+
+fn draw_recipe(mut t: std.Tape) -> Recipe {
+    Recipe { seed: t.pick(4294967296).to_u32(), silk: draw_silk(mut t), spacing: between(mut t, 0.06, 0.14) }
+}
+
+test "generated webs match between builds bit for bit" {
+    assert spider_hash() == 5170618239539222286
+}
+
+test "sine and cosine are accurate and stay on the unit circle" {
+    let third = std.f64.PI / 3.0
+    assert near(std.f64.cos(third), 0.5, 0.000000000000001)
+    assert near(std.f64.sin(third), std.f64.sqrt(0.75), 0.000000000000001)
+    for i in 0..1000 {
+        let a = i.to_f64() / 1000.0 * std.f64.TAU
+        let c = std.f64.cos(a)
+        let s = std.f64.sin(a)
+        assert near(c * c + s * s, 1.0, 0.000000000000001)
+    }
+}
+
+test "the same recipe spins the same web, and a new seed changes it" (seed: u64, mut t: std.Tape) {
+    let recipe = draw_recipe(mut t)
+    let a = spin(recipe)
+    let b = spin(recipe)
+    let c = spin(Recipe { seed: recipe.seed ^ 1, ..recipe })
+    let ha = hash_web(a.web.nodes, a.web.threads, HASH_START)
+    assert ha == hash_web(b.web.nodes, b.web.threads, HASH_START)
+    assert ha != hash_web(c.web.nodes, c.web.threads, HASH_START)
+}
+
+test "every web is well formed and fits its reserved memory" (seed: u64, mut t: std.Tape) {
+    let plan = spin(draw_recipe(mut t))
+    let n = plan.web.nodes.len()
+    assert n <= MAX_NODES && plan.web.threads.len() <= MAX_THREADS
+    assert plan.summary.nodes.to_u64() == n
+    assert plan.summary.threads.to_u64() == plan.web.threads.len()
+    assert plan.web.nodes[plan.summary.hub.to_u64()].pinned == 0
+    let anchors: u32 = 0
+    for i in 0..n { anchors += plan.web.nodes[i].pinned }
+    assert anchors >= 5 && anchors <= 7
+    let kinds: [u32; 3] = [0; 3]
+    for i in 0..plan.web.threads.len() {
+        let a = plan.web.threads[i].a.to_u64()
+        let b = plan.web.threads[i].b.to_u64()
+        assert a < n && b < n && a != b
+        assert plan.web.threads[i].rest > 0.03
+        assert plan.web.threads[i].broken == 0
+        kinds[plan.web.threads[i].kind.to_u64()] += 1
+    }
+    assert kinds[0] > 0 && kinds[1] > 0 && kinds[2] > 0
+}
+
+test "the web is attached to its anchors after every strand" (seed: u64, mut t: std.Tape) {
+    let plan = spin(draw_recipe(mut t))
+    let attached: Vec<bool> = []
+    for i in 0..plan.web.nodes.len() { attached.push(plan.web.nodes[i].pinned == 1) }
+    let strand: u32 = 0
+    for i in 0..plan.web.threads.len() {
+        // Strand numbers count up without gaps.
+        let now = plan.web.threads[i].strand
+        assert now == strand || now == strand + 1
+        strand = now
+        // The spider always starts a thread from something already attached.
+        let a = plan.web.threads[i].a.to_u64()
+        assert attached[a]
+        attached[plan.web.threads[i].b.to_u64()] = true
+    }
+    assert strand + 1 == plan.summary.strands
+    for i in 0..attached.len() { assert attached[i] }
+}
+
+test "the spiral moves inward one radius at a time" (seed: u64, mut t: std.Tape) {
+    let plan = spin(draw_recipe(mut t))
+    let hub = plan.summary.hub.to_u64()
+    let last: u32 = 0
+    for i in 0..plan.web.threads.len() {
+        if plan.web.threads[i].kind == SPIRAL {
+            assert last == 0 || plan.web.threads[i].a == last
+            last = plan.web.threads[i].b
+        }
+        // Radii run from the frame toward the hub.
+        if plan.web.threads[i].kind == RADIAL {
+            assert distance_from(plan.web, hub, plan.web.threads[i].b) < distance_from(plan.web, hub, plan.web.threads[i].a)
+        }
+    }
+    assert distance_from(plan.web, hub, last) < 0.6
+}
+
+fn distance_from(w: Web, hub: u64, node: u32) -> f64 {
+    let dx = w.nodes[node.to_u64()].x - w.nodes[hub].x
+    let dy = w.nodes[node.to_u64()].y - w.nodes[hub].y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+@tag("slow")
+test "no web breaks by itself at any allowed setting" (seed: u64, mut t: std.Tape) {
+    let plan = spin(draw_recipe(mut t))
+    plan.web.run(120)
+    assert is_finite_web(plan.web)
+    assert plan.web.broken() == 0
+}
+
+@tag("slow")
+test "a normal web holds a modest load on its hub" (seed: u64, mut t: std.Tape) {
+    let plan = spin(Recipe { seed: t.pick(4294967296).to_u32() })
+    let hub = plan.summary.hub.to_u64()
+    let before = plan.web.nodes[hub].y
+    assert set_load(mut plan.web.nodes, plan.summary.hub, 1.0)
+    plan.web.run(120)
+    assert plan.web.broken() == 0
+    assert plan.web.nodes[hub].y > before
+}
+
+@tag("slow")
+test "a nudged web loses energy" (seed: u64, mut t: std.Tape) {
+    let plan = spin(draw_recipe(mut t))
+    for _ in 0..20 {
+        let node = t.pick(plan.web.nodes.len()).to_u32()
+        let _ = nudge(mut plan.web.nodes, node, between(mut t, -5.0, 5.0), between(mut t, -5.0, 5.0))
+    }
+    let start = energy(plan.web)
+    let lowest = start
+    for _ in 0..50 {
+        plan.web.tick()
+        let now = energy(plan.web)
+        assert now <= lowest + 0.02
+        lowest = std.f64.min(lowest, now)
+    }
+    assert lowest < start
+}
+
+test "bad recipes, small arrays, and bad nudges are refused" {
+    let plan = spin(Recipe { seed: 5 })
+    let out = Summary { nodes: 9, threads: 9, strands: 9, hub: 9 }
+    // These arrays are only as large as this web, not the largest allowed web.
+    assert !spin_into(mut plan.web.nodes, mut plan.web.threads, Recipe { seed: 5 }, mut out)
+    let big = Web { nodes: [], threads: [] }
+    for _ in 0..MAX_NODES { big.nodes.push(Node.at(0.0, 0.0, 0)) }
+    for _ in 0..MAX_THREADS { big.threads.push(plan.web.threads[0].clone()) }
+    assert !spin_into(mut big.nodes, mut big.threads, Recipe { seed: 5, spacing: 0.05 }, mut out)
+    assert !spin_into(mut big.nodes, mut big.threads, Recipe { seed: 5, spacing: std.f64.NAN }, mut out)
+    assert !spin_into(mut big.nodes, mut big.threads, Recipe { seed: 5, silk: Silk { limit: 0.4 } }, mut out)
+    assert out.nodes == 9 && out.hub == 9
+    assert spin_into(mut big.nodes, mut big.threads, Recipe { seed: 5 }, mut out)
+    assert out.nodes == plan.summary.nodes && out.strands == plan.summary.strands
+
+    let hub = plan.summary.hub
+    assert !nudge(mut plan.web.nodes, 0, 1.0, 0.0)
+    assert !nudge(mut plan.web.nodes, 9999, 1.0, 0.0)
+    assert !nudge(mut plan.web.nodes, hub, 21.0, 0.0)
+    assert !nudge(mut plan.web.nodes, hub, 0.0, std.f64.NAN)
+    assert plan.web.nodes[hub.to_u64()].vx == 0.0
+    assert nudge(mut plan.web.nodes, hub, 1.0, -1.0)
+}
+
+test "seed zero works" {
+    assert spin(Recipe { seed: 0 }).summary.strands > 50
+}

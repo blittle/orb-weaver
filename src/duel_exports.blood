@@ -1,0 +1,97 @@
+namespace orbweaver
+
+@export("duel_bytes")
+pub fn duel_bytes() -> u32 { std.mem.size_of<Duel>().to_u32() }
+
+@export("duel_move_bytes")
+pub fn duel_move_bytes() -> u32 { std.mem.size_of<DuelMove>().to_u32() }
+
+@export("duel_max_moves")
+pub fn duel_max_moves() -> u32 { MAX_DUEL_MOVES.to_u32() }
+
+@export("duel_start")
+pub fn duel_start(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], seed: u32) -> bool {
+    start_duel(mut d, mut nodes, mut threads, mut prey, seed)
+}
+
+@export("duel_rewind")
+pub fn duel_rewind(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) -> bool {
+    rewind_duel(mut d, mut nodes, mut threads, mut prey)
+}
+
+@export("duel_submit")
+pub fn duel_submit(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], mut log: [DuelMove], player: u32, action: u32, what: u32, angle: i32, amount: u32) -> u32 {
+    submit(mut d, mut nodes, mut threads, mut prey, mut log, DuelMove { player, action, what, angle, amount, when: 0 })
+}
+
+/// Advance up to MAX_TICKS_PER_CALL ticks, stopping when the phase changes. Returns how many ran.
+/// `bot0` and `bot1` are skills for bots running each spider, or 3 for none. A replay
+/// takes its wraps from the log instead, so it must pass 3 for both.
+@export("duel_step")
+pub fn duel_step(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], mut log: [DuelMove], ticks: u32, bot0: u32, bot1: u32) -> u32 {
+    let n: u32 = 0
+    let bots: [u32; 2] = [bot0, bot1]
+    let phase = d.phase
+    while n < std.num.min(ticks, MAX_TICKS_PER_CALL) && d.phase == phase && phase != OVER {
+        for p in 0..2 {
+            if bots[p] <= HARD && d.applied == d.moves {
+                let what = bot_wrap(d, prey, p.to_u32(), bots[p])
+                if what != NO_PREY { let _ = submit(mut d, mut nodes, mut threads, mut prey, mut log, DuelMove { player: p.to_u32(), action: DO_WRAP, what, angle: 0, amount: 0, when: 0 }) }
+            }
+        }
+        advance_duel(mut d, mut nodes, mut threads, mut prey, log)
+        n += 1
+    }
+    n
+}
+
+/// Ticks a spider needs to wrap this kind of bug.
+@export("duel_wrap_ticks")
+pub fn duel_wrap_ticks(kind: u32) -> u32 { if kind > BUTTERFLY { 0 } else { WRAP_TICKS[kind.to_u64()] } }
+
+/// Silk needed to finish a job in a sector, or 0 if there is nothing to do or the request is invalid.
+@export("duel_quote")
+pub fn duel_quote(d: Duel, threads: [Thread], player: u32, job: u32, sector: u32) -> u32 {
+    if player > 1 || job > REINFORCE || sector >= SECTORS { return 0 }
+    quote(threads, blueprint(d.seed), player, job, sector)
+}
+
+/// Write each thread's sector into `out`, for highlighting. Returns how many were written.
+@export("duel_sector")
+pub fn duel_sector(d: Duel, mut out: [u32]) -> u32 {
+    let plan = blueprint(d.seed)
+    if out.len() < plan.web.threads.len() { return 0 }
+    for i in 0..plan.web.threads.len() { out[i] = plan.sector(i) }
+    plan.web.threads.len().to_u32()
+}
+
+@export("duel_hash")
+pub fn duel_hash(d: Duel, nodes: [Node], threads: [Thread], prey: [Prey]) -> u64 { hash_duel(d, nodes, threads, prey) }
+
+@export("duel_aim")
+pub fn duel_aim(d: Duel, mut out: [f64], player: u32, kind: u32, angle: i32, power: u32) -> u32 {
+    aim_duel(mut out, d, DuelMove { player, action: DO_THROW, what: kind, angle, amount: power, when: 0 })
+}
+
+@export("check_duel")
+pub fn check_duel() -> u64 { duel_check() }
+
+/// Let the bot make one move for the player whose turn it is. Returns a refusal code.
+@export("duel_bot")
+pub fn duel_bot(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], mut log: [DuelMove], skill: u32, style: u32) -> u32 {
+    if d.phase != TURN { return NOT_YOUR_TURN }
+    if skill > HARD || style > NEVER_MENDS { return BAD_MOVE }
+    let m = bot_move(d, nodes, threads, skill, style)
+    submit(mut d, mut nodes, mut threads, mut prey, mut log, m)
+}
+
+/// The job a click on a sector should do: 0 to 2, or 3 when nothing is left there.
+@export("duel_next_job")
+pub fn duel_next_job(d: Duel, threads: [Thread], player: u32, sector: u32) -> u32 {
+    if player > 1 || sector >= SECTORS { return NO_JOB }
+    next_job(threads, blueprint(d.seed), player, sector)
+}
+
+/// How far a web is from collapsing, from 100 to 0.
+@export("duel_health")
+pub fn duel_health(d: Duel, player: u32) -> u32 { if player > 1 { 0 } else { d.health(player.to_u64()) } }

@@ -1,0 +1,521 @@
+namespace orbweaver
+
+// Rules of the two-player duel. All numbers to tune in step 7 are here,
+// apart from laying costs in build.blood and insect physics in prey.blood.
+
+pub const DUEL_VERSION: u32 = 12
+pub const ROUNDS: u32 = 10
+pub const START_SILK: u32 = 60
+pub const INCOME: u32 = 15
+/// Silk for wrapping a gnat, moth, or beetle. A full-power hit costs about 8, 12, or 60 to mend.
+pub const CATCH_SILK: [u32; 4] = [6, 12, 48, 30]
+pub const HAND: u32 = 4
+/// A web collapses when fewer spokes than this still run whole from its hub to its frame,
+/// or when its hub hangs more than MAX_DROP hundredths below its planned place.
+/// Mended webs mostly stay within 30; webs left torn usually pass 100 within a few rounds.
+pub const MIN_SPOKES: u32 = 2
+pub const MAX_DROP: u32 = 100
+
+/// Ticks for the webs to settle after building, before anything flies.
+pub const HUSH_TICKS: u32 = 60
+/// The right-hand player goes first every round, so the left-hand player's Fling always starts
+/// the volley. A swapping order let one side build just before a volley and again just after it.
+pub const GOES_FIRST: u32 = 1
+/// Ticks between a player's throws. Both players' first throws launch together.
+pub const VOLLEY_GAP: u32 = 30
+/// The longest a volley can last. It ends sooner once nothing thrown has been in the air for
+/// QUIET_TICKS. Bugs stuck by then stay stuck, and can be wrapped during the turns that follow.
+pub const RESOLVE_TICKS: u32 = 900
+pub const QUIET_TICKS: u32 = 90
+/// The longest a volley waits for fresh silk to be wound in.
+pub const HOLD_TICKS: u32 = 240
+pub const MAX_DUEL_MOVES: u64 = 1024
+
+// Phases
+pub const TURN: u32 = 0
+pub const RESOLVE: u32 = 1
+pub const OVER: u32 = 2
+
+// Winners, besides player 0 and 1
+pub const DRAW: u32 = 2
+pub const UNDECIDED: u32 = 3
+
+/// The whole match apart from webs and prey. 200 bytes: 36 u32 values, four f64 values,
+/// then two u32, two i32, and two u32 values, in this order.
+@repr(C)
+pub struct Duel {
+    version: u32 // index 0
+    tick: u32 // 1, physics ticks played
+    seed: u32 // 2
+    round: u32 // 3, 1 to ROUNDS
+    phase: u32 // 4, TURN, RESOLVE, or OVER
+    active: u32 // 5, player whose turn it is
+    first: u32 // 6, player who goes first every round
+    winner: u32 // 7, 0, 1, DRAW, or UNDECIDED
+    clock: u32 // 8, ticks into the current Resolve
+    nodes: u32 // 9, for both webs together
+    threads: u32 // 10, for both webs together
+    hub: u32 // 11, player 0's hub; player 1's is nodes / 2 later
+    moves: u32 // 12, moves in the log
+    applied: u32 // 13, moves played so far; behind `moves` only in a replay
+    collapsed: u32 // 14, 1 if a web collapsed to end the match
+    quiet: u32 // 15, ticks in a row with nothing left to fly or wrap
+    silk: [u32; 2] // 16
+    earned: [u32; 2] // 18, silk from catches over the whole match
+    spokes: [u32; 2] // 20, whole spokes left in each web
+    gain: [u32; 2] // 22, silk from bugs wrapped in the latest volley
+    hands: [u32; 6] // 24, gnats, moths, beetles for player 0, then player 1
+    loaded: [u32; 2] // 30, throws chosen this turn
+    drop: [u32; 2] // 32, hundredths each hub hangs below its planned place
+    condition: [u32; 2] // 34, tenths of a percent of each web's silk still standing
+    spider_x: [f64; 2] // byte 144
+    spider_y: [f64; 2] // byte 160
+    target: [u32; 2] // byte 176, prey each spider is after, or NO_PREY
+    wind: [i32; 2] // byte 184, percent of full strength: rightward, then downward
+    guest: u32 // byte 192, stray bugs to have around this round
+    spare: u32 // byte 196
+}
+
+// Actions
+pub const DO_JOB: u32 = 0
+pub const DO_THROW: u32 = 1
+pub const DO_END: u32 = 2
+/// Take back a throw chosen this turn. `what` is its place in the prey array.
+pub const DO_UNDO: u32 = 3
+/// Send your spider to wrap a caught bug. `what` is its place in the prey array.
+/// Allowed at any time, for either player. The only move allowed while a volley flies.
+pub const DO_WRAP: u32 = 4
+
+/// One logged move. 24 bytes.
+@repr(C) @derive(Copy)
+pub struct DuelMove {
+    player: u32 // byte 0
+    action: u32 // 4, DO_JOB, DO_THROW, DO_END, DO_UNDO, or DO_WRAP
+    what: u32 // 8, job, insect kind, or place in the prey array
+    angle: i32 // 12, throws only: degrees, -75 to 75, positive is upward
+    amount: u32 // 16, sector for a job, power 1 to 100 for a throw
+    when: u32 // 20, the match's tick when it was played, set by `submit`
+}
+
+// Reasons a move is refused. Zero means accepted.
+pub const NOT_YOUR_TURN: u32 = 1
+pub const BAD_MOVE: u32 = 2
+pub const NO_SILK: u32 = 3
+pub const NOTHING_TO_DO: u32 = 4
+pub const NOT_IN_HAND: u32 = 5
+pub const DUEL_LOG_FULL: u32 = 6
+pub const IN_REPLAY: u32 = 7
+/// The only threads left to lay there have nothing attached to start from.
+pub const OUT_OF_REACH: u32 = 8
+
+/// Beetles decide matches, so none come until both webs have had three rounds to build. Up to two after round 5.
+pub fn most_beetles(round: u32) -> u32 { if round < 4 { 0 } else { if round < 6 { 1 } else { 2 } } }
+
+/// Both players get the same hand, so neither is luckier.
+fn deal(mut d: Duel) {
+    let r = Rng.new(d.seed ^ (d.round * 40503))
+    d.hands = [0; 6]
+    for _ in 0..HAND {
+        let roll = r.pick(10)
+        let kind: u64 = if roll < 4 { 0 } else { if roll < 8 { 1 } else { 2 } }
+        if kind == 2 && d.hands[2] >= most_beetles(d.round) { kind = 1 }
+        d.hands[kind] += 1
+        d.hands[kind + 3] += 1
+    }
+    d.loaded = [0; 2]
+    weather(mut d)
+}
+
+fn begin_duel(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) -> bool {
+    if nodes.len() < MAX_NODES * 2 || threads.len() < MAX_THREADS * 2 || prey.len() != MAX_PREY { return false }
+    let plan = blueprint(d.seed)
+    let n = plan.web.nodes.len()
+    let m = plan.web.threads.len()
+    for i in 0..n { nodes[i] = plan.web.nodes[i].clone() }
+    for i in 0..m { threads[i] = plan.web.threads[i].clone() }
+    for i in 0..prey.len() { prey[i] = Prey.empty() }
+    // Let the fresh webs hang still before the first turn.
+    for _ in 0..240 { simulate(mut nodes[0..n], mut threads[0..m], mut prey) }
+    clear_debris(mut nodes[0..n], mut threads[0..m], plan.web.nodes)
+    d.nodes = n.to_u32()
+    d.threads = m.to_u32()
+    d.hub = plan.hub
+    for p in 0..2 { inspect(mut d, nodes[0..n], threads[0..m], plan, p.to_u32()) }
+    deal(mut d)
+    for p in 0..2 {
+        let hub = (d.hub + p.to_u32() * d.nodes / 2).to_u64()
+        d.spider_x[p] = nodes[hub].x
+        d.spider_y[p] = nodes[hub].y
+    }
+    invite(d, mut prey, d.guest)
+    true
+}
+
+fn fresh_duel(seed: u32) -> Duel {
+    Duel {
+        version: DUEL_VERSION, tick: 0, seed, round: 1, phase: TURN, active: GOES_FIRST, first: GOES_FIRST, winner: UNDECIDED, clock: 0
+        nodes: 0, threads: 0, hub: 0, moves: 0, applied: 0, collapsed: 0, quiet: 0
+        silk: [START_SILK; 2], earned: [0; 2], spokes: [0; 2], gain: [0; 2], hands: [0; 6], loaded: [0; 2]
+        drop: [0; 2], condition: [0; 2], spider_x: [0.0; 2], spider_y: [0.0; 2], target: [NO_PREY; 2]
+        wind: [0; 2], guest: 0, spare: 0
+    }
+}
+
+pub fn start_duel(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], seed: u32) -> bool {
+    let next = fresh_duel(seed)
+    if !begin_duel(mut next, mut nodes, mut threads, mut prey) { return false }
+    d = next
+    true
+}
+
+/// Return to the start of the match but keep its log, ready for `replay_next`.
+pub fn rewind_duel(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) -> bool {
+    if d.version != DUEL_VERSION { return false }
+    let next = fresh_duel(d.seed)
+    next.moves = d.moves
+    if !begin_duel(mut next, mut nodes, mut threads, mut prey) { return false }
+    d = next
+    true
+}
+
+/// Play one move and log it. A refused move changes nothing.
+pub fn submit(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], mut log: [DuelMove], m: DuelMove) -> u32 {
+    if d.applied != d.moves { return IN_REPLAY }
+    // Keep room for both players to end their turns, so a full log cannot jam the match.
+    let room = if m.action == DO_END { 0 } else { 2 * ROUNDS.to_u64() }
+    if d.moves.to_u64() + room >= log.len() { return DUEL_LOG_FULL }
+    let code = play(mut d, mut nodes, mut threads, mut prey, m)
+    if code == OK {
+        let kept = m
+        kept.when = d.tick
+        log[d.moves.to_u64()] = kept
+        d.moves += 1
+        d.applied += 1
+    }
+    code
+}
+
+fn play(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], m: DuelMove) -> u32 {
+    if m.player > 1 || m.action > DO_WRAP { return BAD_MOVE }
+    if m.action == DO_WRAP { return play_wrap(mut d, prey, m) }
+    if d.phase != TURN || m.player != d.active { return NOT_YOUR_TURN }
+    if m.action == DO_JOB { return play_job(mut d, mut nodes, mut threads, m) }
+    if m.action == DO_THROW { return play_throw(mut d, mut prey, m) }
+    if m.action == DO_UNDO { return play_undo(mut d, mut prey, m) }
+    // End the turn. After the second player, the volleys fly.
+    if d.active == d.first {
+        d.active = 1 - d.first
+    } else {
+        d.phase = RESOLVE
+        d.clock = 0
+        d.quiet = 0
+        d.gain = [0; 2]
+        // Bugs left over from the last volley take fright, unless a spider is on her way.
+        for i in 0..prey.len() {
+            if prey[i].state != LOADED && prey[i].stray == 0 && prey[i].side != NOBODY_THREW && prey[i].is_loose(1 - prey[i].side) {
+                if d.target[(1 - prey[i].side).to_u64()] != i.to_u32() { prey[i].escape() }
+            }
+        }
+    }
+    OK
+}
+
+/// Point a spider at a caught bug. Progress stays on a bug if she leaves it.
+fn play_wrap(mut d: Duel, prey: [Prey], m: DuelMove) -> u32 {
+    if d.phase == OVER { return NOT_YOUR_TURN }
+    if m.what.to_u64() >= prey.len() { return BAD_MOVE }
+    if !prey[m.what.to_u64()].is_loose(m.player) || d.target[m.player.to_u64()] == m.what { return NOTHING_TO_DO }
+    d.target[m.player.to_u64()] = m.what
+    OK
+}
+
+fn play_job(mut d: Duel, mut nodes: [Node], mut threads: [Thread], m: DuelMove) -> u32 {
+    if m.what > REINFORCE || m.amount >= SECTORS { return BAD_MOVE }
+    let plan = blueprint(d.seed)
+    let p = m.player.to_u64()
+    let price = quote(threads, plan, m.player, m.what, m.amount)
+    if price == 0 { return NOTHING_TO_DO }
+    let spent = work(mut nodes, mut threads, plan, m.player, m.what, m.amount, d.silk[p])
+    if spent == 0 { return if d.silk[p] >= price { OUT_OF_REACH } else { NO_SILK } }
+    d.silk[p] -= spent
+    inspect(mut d, nodes, threads, plan, m.player)
+    OK
+}
+
+fn play_throw(mut d: Duel, mut prey: [Prey], m: DuelMove) -> u32 {
+    if m.what > BEETLE || m.angle < -75 || m.angle > 75 || m.amount < 1 || m.amount > 100 { return BAD_MOVE }
+    let card = (m.player * 3 + m.what).to_u64()
+    if d.hands[card] == 0 { return NOT_IN_HAND }
+    // Use an empty place, or else one whose bug is already leaving.
+    for k in 0..prey.len() * 2 {
+        let i = k % prey.len()
+        if prey[i].state == EMPTY || (k >= prey.len() && prey[i].state == FLYING && prey[i].clear == 2) {
+            let p = fling(d.seed, m)
+            p.state = LOADED
+            p.calm = HUSH_TICKS + VOLLEY_GAP * d.loaded[m.player.to_u64()]
+            prey[i] = p
+            d.hands[card] -= 1
+            d.loaded[m.player.to_u64()] += 1
+            return OK
+        }
+    }
+    BAD_MOVE
+}
+
+/// Put a chosen insect back in the hand. Later throws move up to close the gap.
+fn play_undo(mut d: Duel, mut prey: [Prey], m: DuelMove) -> u32 {
+    let at = m.what.to_u64()
+    if at >= prey.len() { return BAD_MOVE }
+    if prey[at].state != LOADED || prey[at].side != m.player { return BAD_MOVE }
+    let when = prey[at].calm
+    d.hands[(m.player * 3 + prey[at].kind).to_u64()] += 1
+    d.loaded[m.player.to_u64()] -= 1
+    prey[at] = Prey.empty()
+    for i in 0..prey.len() {
+        if prey[i].state == LOADED && prey[i].side == m.player && prey[i].calm > when { prey[i].calm -= VOLLEY_GAP }
+    }
+    OK
+}
+
+/// How far a web is from collapsing, from 100 (safe) to 0 (collapsed).
+pub fn Duel.health(d: Duel, player: u64) -> u32 {
+    if d.is_down(player) { return 0 }
+    let sag = 100 - d.drop[player] * 100 / (MAX_DROP + 1)
+    // Ten or more whole spokes count as full strength.
+    let hold = std.num.min((d.spokes[player] - MIN_SPOKES + 1) * 100 / 9, 100)
+    std.num.max(std.num.min(sag, hold), 1)
+}
+
+/// Insects are flung from the thrower's own hub, straight through their own web.
+fn fling(seed: u32, m: DuelMove) -> Prey {
+    let plan = blueprint(seed)
+    let hub = plan.hub_of(m.player).to_u64()
+    let speed = 3.0 + 11.0 * (m.amount.to_f64() / 100.0)
+    let angle = m.angle.to_f64() / 360.0 * std.f64.TAU
+    let toward = if m.player == 0 { 1.0 } else { -1.0 }
+    let p = Prey.of(m.what, plan.web.nodes[hub].x, plan.web.nodes[hub].y, toward * std.f64.cos(angle) * speed, -(std.f64.sin(angle) * speed))
+    p.side = m.player
+    p
+}
+
+/// Advance one tick, first playing any logged moves that belong to it. After a rewind this
+/// alone replays the match.
+pub fn advance_duel(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], log: [DuelMove]) {
+    while d.applied < d.moves && log[d.applied.to_u64()].when == d.tick {
+        let _ = play(mut d, mut nodes, mut threads, mut prey, log[d.applied.to_u64()])
+        d.applied += 1
+    }
+    step_duel(mut d, mut nodes, mut threads, mut prey)
+}
+
+/// Advance one tick. The world runs during turns too: webs sway, strays roam, and spiders
+/// wrap. Thrown bugs wait for the volley. Does nothing once the match is over.
+pub fn step_duel(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) {
+    if d.phase == OVER { return }
+    // Let fresh silk be wound in before anything flies. Slack silk gives instead of breaking, so
+    // whoever mended last would have the tougher web.
+    let hold = d.phase == RESOLVE && d.clock == 0 && d.quiet < HOLD_TICKS && is_winding(threads)
+    if d.phase == RESOLVE && !hold {
+        if d.clock == 0 {
+            d.quiet = 0
+            stop_winding(mut threads)
+        }
+        for i in 0..prey.len() {
+            if prey[i].state == LOADED && prey[i].calm == d.clock {
+                prey[i].state = FLYING
+                prey[i].calm = 0
+            }
+        }
+    }
+    wander(d, nodes, mut prey)
+    simulate_in(mut nodes, mut threads, mut prey, d.air())
+    for i in 0..prey.len() {
+        if prey[i].is_out() && (prey[i].side != NOBODY_THREW || prey[i].clear == 2) {
+            let away = prey[i].x < -4.6 || prey[i].x > 4.6 || prey[i].y > 2.5 || prey[i].y < -8.0
+            if away { prey[i] = Prey.empty() }
+        }
+    }
+    tend(mut d, nodes, mut threads, mut prey)
+    d.tick += 1
+    if d.tick % 60 == 0 {
+        let plan = blueprint(d.seed)
+        sweep(mut nodes, mut threads, plan.web.nodes)
+    }
+    if d.phase == TURN {
+        // Strays bite during turns as well, so keep the webs' strength up to date.
+        if d.tick % 120 == 0 {
+            let plan = blueprint(d.seed)
+            for p in 0..2 { inspect(mut d, nodes, threads, plan, p.to_u32()) }
+        }
+        return
+    }
+    if hold {
+        d.quiet += 1
+        return
+    }
+    // Only thrown bugs still in the air hold a volley open.
+    let loose = false
+    for i in 0..prey.len() { if prey[i].state == LOADED || (prey[i].is_out() && prey[i].stray == 0 && prey[i].clear == 0 && !prey[i].is_wrapped() && prey[i].bonds() == 0) { loose = true } }
+    d.quiet = if loose { 0 } else { d.quiet + 1 }
+    d.clock += 1
+    if d.clock == RESOLVE_TICKS || d.quiet == QUIET_TICKS { digest(mut d, mut nodes, mut threads, mut prey) }
+}
+
+fn leader(xs: [u32; 2]) -> u32 { if xs[0] > xs[1] { 0 } else { if xs[1] > xs[0] { 1 } else { DRAW } } }
+
+pub fn Duel.is_down(d: Duel, player: u64) -> bool { d.spokes[player] < MIN_SPOKES || d.drop[player] > MAX_DROP }
+
+/// Record how well one web is holding up.
+fn inspect(mut d: Duel, nodes: [Node], threads: [Thread], plan: Blueprint, owner: u32) {
+    let hub = plan.hub_of(owner)
+    let p = owner.to_u64()
+    d.spokes[p] = whole_spokes(threads, owner, hub)
+    let low = nodes[hub.to_u64()].y - plan.web.nodes[hub.to_u64()].y
+    d.drop[p] = (std.num.max(low, 0.0) * 100.0).to_u32()
+    let all: u32 = 0
+    let up: u32 = 0
+    for i in 0..threads.len() {
+        if threads[i].owner == owner && threads[i].spun == 1 {
+            let cost = lay_cost(plan.web.threads[i])
+            all += cost
+            if threads[i].broken == 0 { up += cost }
+        }
+    }
+    d.condition[p] = up * 1000 / std.num.max(all, 1)
+}
+
+/// End a round: pay the income, then decide the match or deal the next round.
+fn digest(mut d: Duel, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) {
+    // Bugs, spiders, and swinging silk all carry straight on into the next turn.
+    let plan = blueprint(d.seed)
+    resume_winding(mut threads, plan)
+    for p in 0..2 {
+        d.silk[p] += INCOME
+        inspect(mut d, nodes, threads, plan, p.to_u32())
+    }
+
+    let down0 = d.is_down(0)
+    let down1 = d.is_down(1)
+    if down0 || down1 || d.round == ROUNDS {
+        d.phase = OVER
+        if down0 || down1 { d.collapsed = 1 }
+        if down0 != down1 {
+            d.winner = if down0 { 1 } else { 0 }
+        } else {
+            // Both down, or both standing at the end: the web in better condition wins,
+            // then the one that caught more.
+            d.winner = leader(d.condition)
+            if d.winner == DRAW { d.winner = leader(d.earned) }
+        }
+        return
+    }
+    d.round += 1
+    d.active = d.first
+    d.phase = TURN
+    deal(mut d)
+    invite(d, mut prey, d.guest)
+}
+
+/// Path of a planned throw, as x, y pairs every AIM_TICKS. Returns 0 for an invalid throw.
+pub fn aim_duel(mut out: [f64], d: Duel, m: DuelMove) -> u32 {
+    if m.player > 1 || m.what > BEETLE || m.angle < -75 || m.angle > 75 || m.amount < 1 || m.amount > 100 { return 0 }
+    trace(mut out, fling(d.seed, m), d.air())
+}
+
+pub fn hash_duel(d: Duel, nodes: [Node], threads: [Thread], prey: [Prey]) -> u64 {
+    let h = hash_web(nodes, threads, HASH_START)
+    for i in 0..threads.len() {
+        h = hash_f64(h, threads[i].rest)
+        h = hash_f64(h, threads[i].limit)
+        h = hash_f64(h, threads[i].spun.to_f64())
+    }
+    for i in 0..prey.len() {
+        h = hash_f64(h, prey[i].state.to_f64())
+        if prey[i].state != EMPTY {
+            h = hash_f64(h, prey[i].x)
+            h = hash_f64(h, prey[i].y)
+            h = hash_f64(h, prey[i].vx)
+            h = hash_f64(h, prey[i].vy)
+            h = hash_f64(h, prey[i].calm.to_f64())
+            h = hash_f64(h, prey[i].busy.to_f64())
+            h = hash_f64(h, prey[i].wrap.to_f64())
+            h = hash_f64(h, prey[i].side.to_f64())
+            h = hash_f64(h, prey[i].clear.to_f64())
+        }
+    }
+    let all: [u32; 13] = [d.tick, d.round, d.phase, d.active, d.winner, d.clock, d.applied, d.spokes[0], d.spokes[1], d.drop[0], d.drop[1], d.condition[0], d.condition[1]]
+    for i in 0..13 { h = hash_f64(h, all[i].to_f64()) }
+    for p in 0..2 {
+        h = hash_f64(h, d.silk[p].to_f64())
+        h = hash_f64(h, d.earned[p].to_f64())
+        h = hash_f64(h, d.gain[p].to_f64())
+        h = hash_f64(h, d.target[p].to_f64())
+        h = hash_f64(h, d.wind[p].to_f64())
+        h = hash_f64(h, d.spider_x[p])
+        h = hash_f64(h, d.spider_y[p])
+    }
+    for i in 0..6 { h = hash_f64(h, d.hands[i].to_f64()) }
+    h
+}
+
+/// A match that owns its memory, for native runs and checks.
+pub struct Match { duel: Duel, nodes: Vec<Node>, threads: Vec<Thread>, prey: Vec<Prey>, log: Vec<DuelMove> }
+
+pub fn Match.new(seed: u32) -> Match {
+    let plan = blueprint(seed)
+    let nodes: Vec<Node> = []
+    let threads: Vec<Thread> = []
+    let prey: Vec<Prey> = []
+    let log: Vec<DuelMove> = []
+    for _ in 0..MAX_NODES * 2 { nodes.push(Node.at(0.0, 0.0, 0)) }
+    for _ in 0..MAX_THREADS * 2 { threads.push(plan.web.threads[0].clone()) }
+    for _ in 0..MAX_PREY { prey.push(Prey.empty()) }
+    for _ in 0..MAX_DUEL_MOVES { log.push(DuelMove { player: 0, action: DO_END, what: 0, angle: 0, amount: 0, when: 0 }) }
+    let duel = fresh_duel(seed)
+    let started = start_duel(mut duel, mut nodes, mut threads, mut prey, seed)
+    assert started
+    nodes.truncate(duel.nodes.to_u64())
+    threads.truncate(duel.threads.to_u64())
+    Match { duel, nodes, threads, prey, log }
+}
+
+pub fn Match.submit(mut m: Match, player: u32, action: u32, what: u32, angle: i32, amount: u32) -> u32 {
+    submit(mut m.duel, mut m.nodes, mut m.threads, mut m.prey, mut m.log, DuelMove { player, action, what, angle, amount, when: 0 })
+}
+
+/// Advance one tick, playing logged wraps during a replay.
+pub fn Match.tick(mut m: Match) { advance_duel(mut m.duel, mut m.nodes, mut m.threads, mut m.prey, m.log) }
+
+/// Play out Resolve, if the match is in it.
+pub fn Match.resolve(mut m: Match) {
+    while m.duel.phase == RESOLVE { m.tick() }
+}
+
+pub fn Match.hash(m: Match) -> u64 { hash_duel(m.duel, m.nodes, m.threads, m.prey) }
+
+/// Play a turn at random: some building, some throws aimed roughly at the other web.
+pub fn Match.random_turn(mut m: Match, mut r: Rng) {
+    let me = m.duel.active
+    for _ in 0..r.pick(200) { m.tick() }
+    for _ in 0..r.pick(5) { let _ = m.submit(me, DO_JOB, r.pick(3), 0, r.pick(SECTORS)) }
+    for _ in 0..r.pick(200) {
+        if r.pick(20) == 0 { let _ = m.submit(r.pick(2), DO_WRAP, 19 + r.pick(5), 0, 0) }
+        m.tick()
+    }
+    for _ in 0..r.pick(6) { let _ = m.submit(me, DO_THROW, r.pick(3), r.pick(40).to_i32() - 5, 40 + r.pick(61)) }
+    if r.pick(3) == 0 { let _ = m.submit(me, DO_UNDO, r.pick(4), 0, 0) }
+    let ended = m.submit(me, DO_END, 0, 0, 0)
+    assert ended == OK
+    while m.duel.phase == RESOLVE {
+        if r.pick(20) == 0 { let _ = m.submit(r.pick(2), DO_WRAP, r.pick(24), 0, 0) }
+        m.tick()
+    }
+}
+
+/// Hash the end of a random three-round match.
+pub fn duel_check() -> u64 {
+    let m = Match.new(12)
+    let r = Rng.new(99)
+    for _ in 0..6 { if m.duel.phase != OVER { m.random_turn(mut r) } }
+    m.hash()
+}

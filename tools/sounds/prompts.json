@@ -1,0 +1,10 @@
+{
+  "gnat": { "label": "Gnat", "aim": "Thin, high whine, close to the ear", "wings": 0, "seconds": 5,
+    "prompts": ["mosquito flying very close to the ear, thin high-pitched whine, close-up field recording, no background noise", "tiny gnat buzzing near a microphone, high wavering whine, dry, isolated sound effect"] },
+  "beetle": { "label": "Beetle", "aim": "Low, heavy drone", "wings": 2, "seconds": 5,
+    "prompts": ["large beetle in flight, low heavy droning buzz, close-up field recording, no background noise", "bumblebee hovering close to the microphone, deep steady buzz, dry, isolated sound effect"] },
+  "wasp": { "label": "Wasp", "aim": "Harsher, angrier buzz", "wings": 2, "seconds": 5,
+    "prompts": ["angry wasp buzzing close to the microphone, harsh aggressive buzz, field recording, no background noise", "hornet flying around, sharp raspy buzzing, dry, isolated sound effect"] },
+  "dauber": { "label": "Mud dauber", "aim": "A menacing hum that swells as she nears", "wings": 3, "seconds": 6,
+    "prompts": ["single large wasp hovering slowly, menacing steady low hum, close-up field recording, no background noise", "ominous insect wing hum, smooth sustained buzzing drone, dry, isolated sound effect"] }
+}

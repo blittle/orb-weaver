@@ -1,0 +1,100 @@
+namespace orbweaver
+
+// The hand-built web used to test the physics.
+// Nodes: 0-3 anchors, 4-11 rim, 12-19 outer ring, 20-27 inner ring, 28 hub.
+pub const SMALL_NODES: u64 = 29
+pub const SMALL_THREADS: u64 = 52
+pub const SMALL_HUB: u32 = 28
+
+/// Unit direction of spoke `i`, clockwise from the right, in steps of 45 degrees.
+fn spoke(i: u32) -> (f64, f64) {
+    let d = std.f64.sqrt(0.5)
+    match i % 8 {
+        0 => (1.0, 0.0),
+        1 => (d, d),
+        2 => (0.0, 1.0),
+        3 => (-d, d),
+        4 => (-1.0, 0.0),
+        5 => (-d, -d),
+        6 => (0.0, -1.0),
+        _ => (d, -d),
+    }
+}
+
+/// Fill the arrays with the small web. Refuses wrong sizes and disallowed silk.
+pub fn build_small_web(mut nodes: [Node], mut threads: [Thread], silk: Silk) -> bool {
+    if nodes.len() != SMALL_NODES || threads.len() != SMALL_THREADS { return false }
+    if !silk.is_allowed() { return false }
+    for i in 0..4 {
+        let dir = spoke(i.to_u32() * 2 + 1)
+        nodes[i] = Node.at(dir.0 * 1.5, dir.1 * 1.5, 1)
+    }
+    for i in 0..8 {
+        let dir = spoke(i.to_u32())
+        nodes[4 + i] = Node.at(dir.0, dir.1, 0)
+        nodes[12 + i] = Node.at(dir.0 * 0.68, dir.1 * 0.68, 0)
+        nodes[20 + i] = Node.at(dir.0 * 0.36, dir.1 * 0.36, 0)
+    }
+    nodes[28] = Node.at(0.0, 0.0, 0)
+
+    for i in 0..4 {
+        let n = i.to_u32()
+        threads[i] = Thread.between(nodes, n, 4 + n * 2 + 1, FRAME, silk)
+    }
+    for i in 0..8 {
+        let n = i.to_u32()
+        let next = (n + 1) % 8
+        threads[4 + i] = Thread.between(nodes, 4 + n, 4 + next, FRAME, silk)
+        threads[12 + i] = Thread.between(nodes, 4 + n, 12 + n, RADIAL, silk)
+        threads[20 + i] = Thread.between(nodes, 12 + n, 20 + n, RADIAL, silk)
+        threads[28 + i] = Thread.between(nodes, 20 + n, SMALL_HUB, RADIAL, silk)
+        threads[36 + i] = Thread.between(nodes, 12 + n, 12 + next, SPIRAL, silk)
+        threads[44 + i] = Thread.between(nodes, 20 + n, 20 + next, SPIRAL, silk)
+    }
+    true
+}
+
+/// A web that owns its memory, for native runs and checks.
+pub struct Web { nodes: Vec<Node>, threads: Vec<Thread> }
+
+pub fn Web.small(silk: Silk) -> Web {
+    let nodes: Vec<Node> = []
+    let threads: Vec<Thread> = []
+    for _ in 0..SMALL_NODES { nodes.push(Node.at(0.0, 0.0, 0)) }
+    for _ in 0..SMALL_THREADS {
+        threads.push(Thread {
+            a: 0, b: 0, kind: 0, broken: 0, owner: 0, strand: 0, rest: 1.0
+            stiffness: 0.0, damping: 0.0, limit: 0.0, strain: 0.0, tension: 0.0, level: 0, spun: 1, goal: 1.0
+        })
+    }
+    let built = build_small_web(mut nodes, mut threads, silk)
+    assert built
+    Web { nodes, threads }
+}
+
+pub fn Web.tick(mut w: Web) { tick_web(mut w.nodes, mut w.threads) }
+
+pub fn Web.run(mut w: Web, ticks: u32) {
+    for _ in 0..ticks { w.tick() }
+}
+
+pub fn Web.broken(w: Web) -> u32 {
+    let n: u32 = 0
+    for i in 0..w.threads.len() { n += w.threads[i].broken }
+    n
+}
+
+pub fn web_scenario_hash() -> u64 {
+    let w = Web.small(Silk {})
+    let h = HASH_START
+    let loads: [f64; 4] = [0.0, 1.0, 8.0, 0.0]
+    for stage in 0..4 {
+        let hung = set_load(mut w.nodes, SMALL_HUB, loads[stage])
+        assert hung
+        for _ in 0..600 {
+            w.tick()
+            h = hash_web(w.nodes, w.threads, h)
+        }
+    }
+    h
+}

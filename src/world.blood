@@ -1,0 +1,276 @@
+namespace orbweaver
+
+/// Raise this whenever a change makes old replays play out differently.
+pub const VERSION: u32 = 1
+pub const MAX_MOVES: u64 = 256
+
+/// One sandbox round. 64 bytes: sixteen u32 values in this order.
+/// All settings are whole numbers, so a shared round starts from identical values.
+@repr(C) @derive(Copy)
+pub struct World {
+    version: u32 // byte 0
+    tick: u32 // 4
+    seed: u32 // 8
+    stiffness: u32 // 12, percent, 25 to 400
+    limit: u32 // 16, percent, 50 to 400
+    spacing: u32 // 20, thousandths of the radius, 60 to 140
+    nodes: u32 // 24
+    threads: u32 // 28
+    strands: u32 // 32
+    hub: u32 // 36
+    moves: u32 // 40, throws in the log
+    applied: u32 // 44, throws already launched
+    caught: u32 // 48, prey hanging in the web now
+    escaped: u32 // 52, prey that has left the scene
+    score: u32 // 56, silk value of the prey hanging now
+    broken: u32 // 60, snapped threads
+}
+
+/// One logged throw. 24 bytes.
+@repr(C) @derive(Copy)
+pub struct Move {
+    tick: u32 // byte 0, launched at the start of this tick
+    side: u32 // 4, 0 from the left, 1 from the right
+    kind: u32 // 8
+    height: i32 // 12, hundredths, -150 to 150, positive is lower
+    angle: i32 // 16, degrees, -75 to 75, positive is upward
+    power: u32 // 20, 1 to 100
+}
+
+/// Reasons a throw is refused, returned to the page.
+pub const OK: u32 = 0
+pub const BAD_THROW: u32 = 1
+pub const LOG_FULL: u32 = 2
+pub const TOO_MANY_PREY: u32 = 3
+pub const REPLAYING: u32 = 4
+
+pub const LAUNCH_X: f64 = 2.2
+
+pub fn World.recipe(w: World) -> Recipe {
+    Recipe {
+        seed: w.seed
+        silk: Silk { stiffness: w.stiffness.to_f64() / 100.0, limit: w.limit.to_f64() / 100.0 }
+        spacing: w.spacing.to_f64() / 1000.0
+    }
+}
+
+/// Start a round with an empty log. On refusal nothing changes.
+pub fn start(mut w: World, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], seed: u32, stiffness: u32, limit: u32, spacing: u32) -> bool {
+    let next = World {
+        version: VERSION, tick: 0, seed, stiffness, limit, spacing, nodes: 0, threads: 0, strands: 0
+        hub: 0, moves: 0, applied: 0, caught: 0, escaped: 0, score: 0, broken: 0
+    }
+    if !begin(mut next, mut nodes, mut threads, mut prey) { return false }
+    w = next
+    true
+}
+
+/// Go back to tick 0 but keep the log, so stepping plays the same round again.
+pub fn rewind(mut w: World, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) -> bool {
+    let next = World { tick: 0, applied: 0, caught: 0, escaped: 0, score: 0, broken: 0, ..w }
+    if next.version != VERSION { return false }
+    if !begin(mut next, mut nodes, mut threads, mut prey) { return false }
+    w = next
+    true
+}
+
+fn begin(mut w: World, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) -> bool {
+    if prey.len() != MAX_PREY { return false }
+    let made = Summary { nodes: 0, threads: 0, strands: 0, hub: 0 }
+    if !spin_into(mut nodes, mut threads, w.recipe(), mut made) { return false }
+    for i in 0..prey.len() { prey[i] = Prey.empty() }
+    w.nodes = made.nodes
+    w.threads = made.threads
+    w.strands = made.strands
+    w.hub = made.hub
+    true
+}
+
+pub fn Move.is_allowed(m: Move) -> bool {
+    m.side <= 1 && m.kind <= BEETLE && m.height >= -150 && m.height <= 150 && m.angle >= -75 && m.angle <= 75 && m.power >= 1 && m.power <= 100
+}
+
+/// Log a throw for the next tick. Nothing launches until `step` reads it from the log.
+pub fn throw_prey(mut w: World, prey: [Prey], mut moves: [Move], side: u32, kind: u32, height: i32, angle: i32, power: u32) -> u32 {
+    let m = Move { tick: w.tick, side, kind, height, angle, power }
+    if !m.is_allowed() { return BAD_THROW }
+    // While a replay is running, unread throws lie ahead of the current tick.
+    if w.applied < w.moves && moves[w.applied.to_u64()].tick < w.tick { return REPLAYING }
+    if w.applied < w.moves && moves[w.moves.to_u64() - 1].tick > w.tick { return REPLAYING }
+    if w.moves.to_u64() >= moves.len() || w.moves.to_u64() >= MAX_MOVES { return LOG_FULL }
+    let used: u64 = (w.moves - w.applied).to_u64()
+    for i in 0..prey.len() { if prey[i].state != EMPTY { used += 1 } }
+    if used >= prey.len() { return TOO_MANY_PREY }
+    moves[w.moves.to_u64()] = m
+    w.moves += 1
+    OK
+}
+
+fn launch(m: Move) -> Prey {
+    let speed = 3.0 + 11.0 * (m.power.to_f64() / 100.0)
+    let angle = m.angle.to_f64() / 360.0 * std.f64.TAU
+    let toward = if m.side == 0 { 1.0 } else { -1.0 }
+    Prey.of(m.kind, -toward * LAUNCH_X, m.height.to_f64() / 100.0, toward * std.f64.cos(angle) * speed, -(std.f64.sin(angle) * speed))
+        .thrown_by(m.side)
+}
+
+fn Prey.thrown_by(move p: Prey, side: u32) -> Prey {
+    p.side = side
+    p
+}
+
+/// Run one tick of physics for webs and prey together. Loaded prey waits its turn.
+pub fn simulate(mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) { simulate_in(mut nodes, mut threads, mut prey, Air {}) }
+
+/// The same, in moving air.
+pub fn simulate_in(mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], air: Air) {
+    let dt = DT / SUBSTEPS.to_f64()
+    for _ in 0..SUBSTEPS {
+        gather_forces(mut nodes, mut threads)
+        blow_web(mut nodes, air)
+        for i in 0..prey.len() {
+            if prey[i].is_out() {
+                if prey[i].clear != 0 {
+                    prey[i].fx = 0.0
+                    prey[i].fy = GRAVITY * prey[i].mass
+                } else {
+                    press(mut prey[i], mut nodes, mut threads)
+                }
+                blow_prey(mut prey[i], air)
+            }
+        }
+        move_nodes(mut nodes, dt)
+        for i in 0..prey.len() { if prey[i].is_out() { prey[i].advance(dt) } }
+    }
+}
+
+/// Advance one tick: launch logged throws, run the physics, then update the tally.
+pub fn step(mut w: World, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], moves: [Move]) {
+    while w.applied < w.moves && moves[w.applied.to_u64()].tick == w.tick {
+        let free = prey.len()
+        for i in 0..prey.len() { if free == prey.len() && prey[i].state == EMPTY { free = i } }
+        if free < prey.len() { prey[free] = launch(moves[w.applied.to_u64()]) }
+        w.applied += 1
+    }
+
+    simulate(mut nodes, mut threads, mut prey)
+
+    w.caught = 0
+    w.score = 0
+    for i in 0..prey.len() {
+        if prey[i].state != EMPTY {
+            let away = prey[i].x < -3.0 || prey[i].x > 3.0 || prey[i].y > 2.5 || prey[i].y < -6.0
+            if away {
+                prey[i] = Prey.empty()
+                w.escaped += 1
+            } else {
+                let slow = prey[i].vx * prey[i].vx + prey[i].vy * prey[i].vy < CALM_SPEED * CALM_SPEED
+                if slow && prey[i].bonds() > 0 {
+                    prey[i].calm = std.num.min(prey[i].calm + 1, CALM_TICKS)
+                } else {
+                    prey[i].calm = 0
+                }
+                prey[i].state = if prey[i].calm == CALM_TICKS { CAUGHT } else { FLYING }
+                if prey[i].state == CAUGHT {
+                    w.caught += 1
+                    w.score += silk_value(prey[i].kind)
+                }
+            }
+        }
+    }
+    w.broken = 0
+    for i in 0..threads.len() { w.broken += threads[i].broken }
+    w.tick += 1
+}
+
+/// Hash everything that affects how the round continues.
+pub fn hash_world(w: World, nodes: [Node], threads: [Thread], prey: [Prey]) -> u64 {
+    let h = hash_web(nodes, threads, HASH_START)
+    for i in 0..prey.len() {
+        if prey[i].state != EMPTY {
+            h = hash_f64(h, prey[i].x)
+            h = hash_f64(h, prey[i].y)
+            h = hash_f64(h, prey[i].vx)
+            h = hash_f64(h, prey[i].vy)
+            for k in 0..MAX_BONDS { h = hash_f64(h, prey[i].bond[k].to_f64()) }
+        }
+        h = hash_f64(h, (prey[i].state * 256 + prey[i].calm).to_f64())
+    }
+    h = hash_f64(h, w.tick.to_f64())
+    h = hash_f64(h, w.applied.to_f64())
+    h = hash_f64(h, w.escaped.to_f64())
+    hash_f64(h, w.score.to_f64())
+}
+
+/// A round that owns its memory, for native runs and checks.
+pub struct Game { world: World, nodes: Vec<Node>, threads: Vec<Thread>, prey: Vec<Prey>, moves: Vec<Move> }
+
+pub fn Game.new(seed: u32, stiffness: u32, limit: u32, spacing: u32) -> Game {
+    let plan = spin(Recipe { seed })
+    let nodes: Vec<Node> = []
+    let threads: Vec<Thread> = []
+    let prey: Vec<Prey> = []
+    let moves: Vec<Move> = []
+    for _ in 0..MAX_NODES { nodes.push(Node.at(0.0, 0.0, 0)) }
+    for _ in 0..MAX_THREADS { threads.push(plan.web.threads[0].clone()) }
+    for _ in 0..MAX_PREY { prey.push(Prey.empty()) }
+    for _ in 0..MAX_MOVES { moves.push(Move { tick: 0, side: 0, kind: 0, height: 0, angle: 0, power: 1 }) }
+    let world = World {
+        version: VERSION, tick: 0, seed: 0, stiffness: 0, limit: 0, spacing: 0, nodes: 0, threads: 0, strands: 0
+        hub: 0, moves: 0, applied: 0, caught: 0, escaped: 0, score: 0, broken: 0
+    }
+    let started = start(mut world, mut nodes, mut threads, mut prey, seed, stiffness, limit, spacing)
+    assert started
+    nodes.truncate(world.nodes.to_u64())
+    threads.truncate(world.threads.to_u64())
+    Game { world, nodes, threads, prey, moves }
+}
+
+pub fn Game.throw(mut g: Game, side: u32, kind: u32, height: i32, angle: i32, power: u32) -> u32 {
+    throw_prey(mut g.world, g.prey, mut g.moves, side, kind, height, angle, power)
+}
+
+pub fn Game.run(mut g: Game, ticks: u32) {
+    for _ in 0..ticks { step(mut g.world, mut g.nodes, mut g.threads, mut g.prey, g.moves) }
+}
+
+pub fn Game.hash(g: Game) -> u64 { hash_world(g.world, g.nodes, g.threads, g.prey) }
+
+/// Hash a fixed round: nine throws of every kind from both sides.
+pub fn prey_hash() -> u64 {
+    let g = Game.new(3, 100, 100, 75)
+    let h = HASH_START
+    for i in 0..9 {
+        let n = i.to_u32()
+        let ok = g.throw(n % 2, n % 3, 20 - 10 * i.to_i32(), 5 + 2 * i.to_i32(), 40 + 7 * n)
+        assert ok == OK
+        g.run(60)
+        h = hash_f64(h, std.f64.from_bits(g.hash() & 4503599627370495))
+    }
+    h
+}
+
+/// Ticks between points of an aiming preview.
+pub const AIM_TICKS: u32 = 4
+
+/// Fill `out` with x, y pairs along a throw's path, as if nothing were in the way.
+/// Returns the number of points, or 0 for a throw that would be refused.
+pub fn aim(mut out: [f64], side: u32, kind: u32, height: i32, angle: i32, power: u32) -> u32 {
+    let m = Move { tick: 0, side, kind, height, angle, power }
+    if !m.is_allowed() { return 0 }
+    trace(mut out, launch(m), Air {})
+}
+
+fn trace(mut out: [f64], start: Prey, air: Air) -> u32 {
+    let p = start.clone()
+    p.fx = 0.0
+    p.fy = GRAVITY * p.mass
+    blow_prey(mut p, air)
+    let points = out.len() / 2
+    for i in 0..points {
+        out[i * 2] = p.x
+        out[i * 2 + 1] = p.y
+        for _ in 0..AIM_TICKS * SUBSTEPS { p.advance(DT / SUBSTEPS.to_f64()) }
+    }
+    points.to_u32()
+}

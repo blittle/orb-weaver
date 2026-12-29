@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orb-weaver: small web</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 24px auto; max-width: 720px; padding: 0 16px; background: #12161c; color: #dfe5ec; }
+  canvas { width: 100%; aspect-ratio: 4 / 3; background: #1a2029; border-radius: 8px; display: block; }
+  .controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 16px 0; }
+  .controls label { display: flex; gap: 8px; align-items: center; flex: 1 1 280px; }
+  input[type=range] { flex: 1; accent-color: #f2b45c; }
+  button { font: inherit; padding: 8px 16px; border: 1px solid #566475; border-radius: 6px; background: #262e39; color: inherit; cursor: pointer; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #313a46; }
+  a { color: #9cc4f0; } .ok { color: #7fd69b; } .bad { color: #ff8f80; }
+</style>
+<h1>Small web</h1>
+<p>Hang a load on the hub. Threads turn orange as they near breaking. It holds about 2 if you add the load gradually, but only about 1.5 if it lands all at once.</p>
+<canvas id="view" width="1440" height="1080"></canvas>
+<div class="controls">
+  <label>Load <input id="load" type="range" min="0" max="8" step="0.25" value="0"> <output id="loadOut">0</output></label>
+  <button id="reset">Reset web</button>
+</div>
+<p>Broken threads: <output id="broken">0</output> of <output id="total"></output> · Hub sag: <output id="sag"></output></p>
+<h2>Native and browser comparison</h2>
+<table><thead><tr><th>Check<th>Native<th>Browser<th>Result</thead><tbody id="checks"></tbody></table>
+<p><a href="spring.html">Single spring from step 2</a></p>
+<p id="error" class="bad" role="alert"></p>
+<script type="module">
+  const $ = id => document.getElementById(id);
+  // The native test in src/web_tests.blood asserts this same value.
+  const NATIVE = [["Web state, every one of 2,400 ticks", c => c.check_web(), 16607731594265168960n]];
+  // Byte offsets from the layout documented in src/web.blood.
+  const NODE = { size: 80, x: 0, y: 8, load: 56, pinned: 72 };
+  const THREAD = { size: 80, a: 0, b: 4, kind: 8, broken: 12, limit: 48, strain: 56 };
+  const TICK = 1 / 120, SCALE = 320, HUB = 28, WIDTHS = [5, 3.5, 2];
+
+  async function main() {
+    const { instance } = await WebAssembly.instantiateStreaming(fetch("web.wasm"), {});
+    const core = instance.exports;
+    core.__wasm_call_ctors?.();
+    if (core.web_node_bytes() !== NODE.size || core.web_thread_bytes() !== THREAD.size)
+      throw new Error("the page and the core disagree about the memory layout");
+
+    for (const [name, run, want] of NATIVE) {
+      const got = BigInt.asUintN(64, run(core)), row = $("checks").insertRow();
+      for (const text of [name, want.toString(16), got.toString(16), got === want ? "Identical" : "Different"])
+        row.insertCell().textContent = text;
+      row.lastChild.className = got === want ? "ok" : "bad";
+    }
+
+    const nn = core.web_node_count(), tn = core.web_thread_count();
+    const nodes = core.blood_alloc(nn * NODE.size, 16) >>> 0, threads = core.blood_alloc(tn * THREAD.size, 16) >>> 0;
+    if (!nodes || !threads) throw new Error("could not allocate the web");
+    let view;
+    // WebAssembly memory can grow, which detaches old views.
+    const mem = () => view?.buffer === core.memory.buffer ? view : (view = new DataView(core.memory.buffer));
+    const nodeF = (i, f) => mem().getFloat64(nodes + i * NODE.size + NODE[f], true);
+    const threadF = (i, f) => mem().getFloat64(threads + i * THREAD.size + THREAD[f], true);
+    const threadU = (i, f) => mem().getUint32(threads + i * THREAD.size + THREAD[f], true);
+
+    const reset = () => {
+      if (!core.web_build(nodes, nn, threads, tn, 1, 1)) throw new Error("the core refused to build the web");
+      // Let it hang still first, so a reset always starts from the same settled web.
+      for (let i = 0; i < 3; i++) core.web_step(nodes, nn, threads, tn, 1200);
+      $("load").value = 0; $("loadOut").value = "0";
+    };
+    reset();
+    $("total").value = tn;
+    $("reset").onclick = reset;
+    $("load").oninput = e => {
+      if (core.web_set_load(nodes, nn, HUB, Number(e.target.value))) $("loadOut").value = e.target.value;
+    };
+    window.demo = { core, nodes, threads, nn, tn, nodeF, threadF, threadU };
+
+    const canvas = $("view"), g = canvas.getContext("2d");
+    const px = i => canvas.width / 2 + nodeF(i, "x") * SCALE, py = i => canvas.height / 2 + nodeF(i, "y") * SCALE;
+    let last, owed = 0;
+    function frame(now) {
+      last ??= now;
+      owed += Math.min(Math.max(now - last, 0) / 1000, 0.1);
+      last = now;
+      const ticks = Math.floor(owed / TICK);
+      owed -= ticks * TICK;
+      if (ticks) core.web_step(nodes, nn, threads, tn, ticks);
+
+      g.clearRect(0, 0, canvas.width, canvas.height);
+      g.lineCap = "round";
+      let broken = 0;
+      for (let i = 0; i < tn; i++) {
+        if (threadU(i, "broken")) { broken++; continue; }
+        const near = Math.min(Math.max(threadF(i, "strain") / threadF(i, "limit"), 0), 1);
+        g.strokeStyle = `rgb(${200 + 55 * near} ${214 - 100 * near} ${228 - 180 * near})`;
+        g.lineWidth = WIDTHS[threadU(i, "kind")];
+        g.beginPath(); g.moveTo(px(threadU(i, "a")), py(threadU(i, "a")));
+        g.lineTo(px(threadU(i, "b")), py(threadU(i, "b"))); g.stroke();
+      }
+      for (let i = 0; i < nn; i++) {
+        const load = nodeF(i, "load"), pinned = mem().getUint32(nodes + i * NODE.size + NODE.pinned, true);
+        if (!load && !pinned) continue;
+        g.fillStyle = pinned ? "#8795a6" : "#f2b45c";
+        g.beginPath(); g.arc(px(i), py(i), pinned ? 12 : 12 + 14 * Math.sqrt(load), 0, 7); g.fill();
+      }
+      $("broken").value = broken;
+      const sag = nodeF(HUB, "y");
+      $("sag").value = sag < 1.7 ? sag.toFixed(3) : "fallen";
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+  main().catch(e => { $("error").textContent = `Could not start: ${e.message}`; });
+</script>
+</html>

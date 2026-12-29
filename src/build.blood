@@ -1,0 +1,316 @@
+namespace orbweaver
+
+// Building and repairing. Every job works from the blueprint, the web exactly as
+// first planned, which the seed can always re-create.
+
+pub const SECTORS: u32 = 8
+
+// Jobs a player can pay for, one sector at a time.
+pub const REPAIR: u32 = 0
+pub const THICKEN: u32 = 1
+pub const REINFORCE: u32 = 2
+
+pub const MAX_LEVEL: u32 = 2
+/// Each reinforcement raises a thread's breaking limit by this share of the original.
+pub const LEVEL_BONUS: f64 = 0.3
+
+/// Half the distance between the two hubs.
+pub const WEB_OFFSET: f64 = 1.9
+pub const DUEL_SPACING: f64 = 0.07
+
+/// Both players' webs as first planned. Player 1's web is the exact mirror image of
+/// player 0's, so neither seat has a better web. Player 0's nodes and threads fill the
+/// first half of each array. Every second spiral turn is planned but not yet spun.
+pub struct Blueprint { web: Web, hub: u32 }
+
+pub fn blueprint(seed: u32) -> Blueprint {
+    let plan = spin(Recipe { seed, spacing: DUEL_SPACING })
+    let count = plan.web.nodes.len().to_u32()
+    let first = plan.summary.hub + 1
+    let spokes: u32 = 0
+    for i in 0..plan.web.threads.len() {
+        if plan.web.threads[i].kind == RADIAL && plan.web.threads[i].b == plan.summary.hub { spokes += 1 }
+    }
+    let nodes: Vec<Node> = []
+    let threads: Vec<Thread> = []
+    for owner in 0..2 {
+        let side = if owner == 0 { 1.0 } else { -1.0 }
+        for i in 0..plan.web.nodes.len() {
+            let n = plan.web.nodes[i].clone()
+            n.x = side * (n.x - WEB_OFFSET)
+            n.owner = owner.to_u32()
+            nodes.push(move n)
+        }
+        for i in 0..plan.web.threads.len() {
+            let t = plan.web.threads[i].clone()
+            t.owner = owner.to_u32()
+            if t.kind == SPIRAL && (t.a - first) / spokes % 2 == 1 {
+                t.spun = 0
+                t.broken = 1
+            }
+            t.a += count * t.owner
+            t.b += count * t.owner
+            threads.push(move t)
+        }
+    }
+    Blueprint { web: Web { nodes, threads }, hub: plan.summary.hub }
+}
+
+/// Hub node of a player's web.
+pub fn Blueprint.hub_of(b: Blueprint, owner: u32) -> u32 { b.hub + owner * (b.web.nodes.len() / 2).to_u32() }
+
+/// Which eighth of its web a thread belongs to. Mirrored threads share a number.
+pub fn Blueprint.sector(b: Blueprint, thread: u64) -> u32 {
+    let owner = b.web.threads[thread].owner
+    let hub = b.hub_of(owner).to_u64()
+    let p = b.web.threads[thread].a.to_u64()
+    let q = b.web.threads[thread].b.to_u64()
+    let dx = (b.web.nodes[p].x + b.web.nodes[q].x) * 0.5 - b.web.nodes[hub].x
+    let dy = (b.web.nodes[p].y + b.web.nodes[q].y) * 0.5 - b.web.nodes[hub].y
+    if owner == 1 { dx = -dx }
+    let turn = std.f64.atan2(dy, dx) / std.f64.TAU
+    if turn < 0.0 { turn += 1.0 }
+    std.num.min((turn * SECTORS.to_f64()).to_u32(), SECTORS - 1)
+}
+
+/// Whole silk needed to lay a thread. Frame silk is thicker and costs double.
+pub fn lay_cost(plan: Thread) -> u32 {
+    let rate = if plan.kind == FRAME { 20.0 } else { 10.0 }
+    std.num.max((plan.rest * rate).to_u32(), 1)
+}
+
+pub fn job_cost(plan: Thread, job: u32) -> u32 {
+    if job == REINFORCE { (lay_cost(plan) + 1) / 2 } else { lay_cost(plan) }
+}
+
+/// Mark every node that unbroken threads connect to an anchor.
+pub fn attached(nodes: [Node], threads: [Thread]) -> Vec<bool> {
+    let on: Vec<bool> = []
+    for i in 0..nodes.len() { on.push(nodes[i].pinned == 1) }
+    spread(threads, mut on)
+    on
+}
+
+fn spread(threads: [Thread], mut on: Vec<bool>) {
+    let more = true
+    while more {
+        more = false
+        for i in 0..threads.len() {
+            if threads[i].broken == 0 {
+                let a = threads[i].a.to_u64()
+                let b = threads[i].b.to_u64()
+                if on[a] != on[b] {
+                    on[a] = true
+                    on[b] = true
+                    more = true
+                }
+            }
+        }
+    }
+}
+
+/// How many anchors a hub still reaches through unbroken threads.
+pub fn support(nodes: [Node], threads: [Thread], hub: u32) -> u32 {
+    let on: Vec<bool> = Vec.filled<bool>(nodes.len(), false)
+    on[hub.to_u64()] = true
+    spread(threads, mut on)
+    let n: u32 = 0
+    for i in 0..nodes.len() { if on[i] { n += nodes[i].pinned } }
+    n
+}
+
+/// How many spokes still run unbroken from the hub to the frame.
+pub fn whole_spokes(threads: [Thread], owner: u32, hub: u32) -> u32 {
+    let n: u32 = 0
+    for i in 0..threads.len() {
+        if threads[i].kind == RADIAL && threads[i].b == hub {
+            let whole = true
+            for k in 0..threads.len() {
+                let same = threads[k].strand == threads[i].strand && threads[k].owner == owner
+                if same && threads[k].kind == RADIAL && threads[k].broken == 1 { whole = false }
+            }
+            if whole { n += 1 }
+        }
+    }
+    n
+}
+
+/// Clear away pieces that have come loose from every anchor, and stop all motion.
+/// Loose nodes wait at their planned positions, with no thread, until a repair needs them.
+pub fn clear_debris(mut nodes: [Node], mut threads: [Thread], home: [Node]) {
+    let on = attached(nodes, threads)
+    for i in 0..threads.len() {
+        if threads[i].broken == 0 && !on[threads[i].a.to_u64()] { snap(mut threads[i]) }
+    }
+    for i in 0..nodes.len() {
+        // Silk that is still attached keeps swinging, so nothing jolts.
+        if !on[i] {
+            nodes[i].vx = 0.0
+            nodes[i].vy = 0.0
+            nodes[i].x = home[i].x
+            nodes[i].y = home[i].y
+        }
+    }
+}
+
+fn is_candidate(t: Thread, job: u32) -> bool {
+    if job == REPAIR { return t.spun == 1 && t.broken == 1 }
+    if job == THICKEN { return t.spun == 0 }
+    t.broken == 0 && t.level < MAX_LEVEL
+}
+
+/// Silk needed to finish a job in one sector. Zero means there is nothing to do.
+pub fn quote(threads: [Thread], plan: Blueprint, owner: u32, job: u32, sector: u32) -> u32 {
+    let total: u32 = 0
+    for i in 0..threads.len() {
+        if threads[i].owner == owner && is_candidate(threads[i], job) && plan.sector(i) == sector {
+            total += job_cost(plan.web.threads[i], job)
+        }
+    }
+    total
+}
+
+/// The most useful job left in a sector: mend, then strengthen, then add spiral.
+/// Returns NO_JOB when the sector is finished.
+pub const NO_JOB: u32 = 3
+pub fn next_job(threads: [Thread], plan: Blueprint, owner: u32, sector: u32) -> u32 {
+    if quote(threads, plan, owner, REPAIR, sector) > 0 { return REPAIR }
+    if quote(threads, plan, owner, REINFORCE, sector) > 0 { return REINFORCE }
+    if quote(threads, plan, owner, THICKEN, sector) > 0 { return THICKEN }
+    NO_JOB
+}
+
+/// Do as much of a job as `silk` allows and return the silk spent.
+/// Threads are laid in the original order, each from something already attached.
+pub fn work(mut nodes: [Node], mut threads: [Thread], plan: Blueprint, owner: u32, job: u32, sector: u32, silk: u32) -> u32 {
+    let todo: Vec<u64> = []
+    for i in 0..threads.len() {
+        if threads[i].owner == owner && is_candidate(threads[i], job) && plan.sector(i) == sector { todo.push(i) }
+    }
+    let left = silk
+    if job == REINFORCE {
+        for k in 0..todo.len() {
+            let i = todo[k]
+            let cost = job_cost(plan.web.threads[i], job)
+            if cost <= left {
+                left -= cost
+                threads[i].level += 1
+                threads[i].limit = plan.web.threads[i].limit * (1.0 + LEVEL_BONUS * threads[i].level.to_f64())
+            }
+        }
+        return silk - left
+    }
+
+    let on = attached(nodes, threads)
+    let can = false
+    for k in 0..todo.len() {
+        let t = threads[todo[k]].clone()
+        if t.broken == 1 && (on[t.a.to_u64()] || on[t.b.to_u64()]) && job_cost(plan.web.threads[todo[k]], job) <= left { can = true }
+    }
+    // A job that lays nothing must change nothing: it is refused and never logged.
+    if !can { return 0 }
+    // Let go of this web's falling pieces first. Tied to new silk, they would yank it apart.
+    drop_loose(mut nodes, mut threads, plan.web.nodes, owner, on)
+    if job == REPAIR {
+        todo = []
+        for i in 0..threads.len() {
+            if threads[i].owner == owner && is_candidate(threads[i], job) && plan.sector(i) == sector { todo.push(i) }
+        }
+    }
+    let held = held_nodes(nodes, threads)
+    let more = true
+    while more {
+        more = false
+        for k in 0..todo.len() {
+            let i = todo[k]
+            let a = threads[i].a.to_u64()
+            let b = threads[i].b.to_u64()
+            let cost = job_cost(plan.web.threads[i], job)
+            if threads[i].broken == 1 && (on[a] || on[b]) && cost <= left {
+                left -= cost
+                // Bare spots start where they were planned. Anything still hanging is reeled in.
+                if !held[a] { place(mut nodes, plan.web.nodes, a) }
+                if !held[b] { place(mut nodes, plan.web.nodes, b) }
+                held[a] = true
+                held[b] = true
+                threads[i] = plan.web.threads[i].clone()
+                fit(nodes, mut threads[i])
+                threads[i].broken = 0
+                threads[i].spun = 1
+                on[a] = true
+                on[b] = true
+                // A new thread can connect a loose piece, so mark what it brings with it.
+                spread(threads, mut on)
+                more = true
+            }
+        }
+    }
+    silk - left
+}
+
+fn drop_loose(mut nodes: [Node], mut threads: [Thread], home: [Node], owner: u32, on: Vec<bool>) {
+    for i in 0..threads.len() {
+        if threads[i].owner == owner && threads[i].broken == 0 && !on[threads[i].a.to_u64()] { snap(mut threads[i]) }
+    }
+    for i in 0..nodes.len() { if nodes[i].owner == owner && !on[i] { place(mut nodes, home, i) } }
+}
+
+/// Which nodes have silk on them.
+fn held_nodes(nodes: [Node], threads: [Thread]) -> Vec<bool> {
+    let held: Vec<bool> = Vec.filled<bool>(nodes.len(), false)
+    for i in 0..threads.len() {
+        if threads[i].broken == 0 {
+            held[threads[i].a.to_u64()] = true
+            held[threads[i].b.to_u64()] = true
+        }
+    }
+    held
+}
+
+fn place(mut nodes: [Node], home: [Node], i: u64) {
+    if nodes[i].pinned == 1 { return }
+    nodes[i].x = home[i].x
+    nodes[i].y = home[i].y
+    nodes[i].vx = 0.0
+    nodes[i].vy = 0.0
+}
+
+/// A new thread starts as long as the gap it spans, so it never yanks. `reel` then winds it in.
+fn fit(nodes: [Node], mut t: Thread) {
+    let dx = nodes[t.b.to_u64()].x - nodes[t.a.to_u64()].x
+    let dy = nodes[t.b.to_u64()].y - nodes[t.a.to_u64()].y
+    t.goal = t.rest
+    t.rest = std.f64.max(t.rest * 1.02, std.f64.sqrt(dx * dx + dy * dy))
+    t.strain = 0.0
+    t.tension = 0.0
+}
+
+/// Loose pieces below this height have fallen out of sight.
+pub const OUT_OF_SIGHT: f64 = 3.8
+
+/// Put away scraps that have fallen out of sight, and keep bare nodes where they were planned.
+pub fn sweep(mut nodes: [Node], mut threads: [Thread], home: [Node]) {
+    let on = attached(nodes, threads)
+    for i in 0..threads.len() {
+        let a = threads[i].a.to_u64()
+        if threads[i].broken == 0 && !on[a] && nodes[a].y > OUT_OF_SIGHT { snap(mut threads[i]) }
+    }
+    let held = held_nodes(nodes, threads)
+    for i in 0..nodes.len() { if !held[i] { place(mut nodes, home, i) } }
+}
+
+/// Whether any thread is still clearly longer than planned.
+pub fn is_winding(threads: [Thread]) -> bool {
+    for i in 0..threads.len() { if threads[i].broken == 0 && threads[i].rest > threads[i].goal * 1.05 { return true } }
+    false
+}
+
+/// Hold every thread at its present length while bugs fly. A thread being wound can pay out
+/// line, which would make it harder to break than any other.
+pub fn stop_winding(mut threads: [Thread]) {
+    for i in 0..threads.len() { if threads[i].rest > threads[i].goal { threads[i].goal = threads[i].rest } }
+}
+
+pub fn resume_winding(mut threads: [Thread], plan: Blueprint) {
+    for i in 0..threads.len() { if threads[i].broken == 0 { threads[i].goal = plan.web.threads[i].rest } }
+}

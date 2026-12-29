@@ -1,0 +1,227 @@
+namespace orbweaver
+
+pub const GNAT: u32 = 0
+pub const MOTH: u32 = 1
+pub const BEETLE: u32 = 2
+/// Only ever a stray. Nobody can throw one.
+pub const BUTTERFLY: u32 = 3
+/// Only in the single-player day. Dangerous to bite before it is wrapped.
+pub const WASP: u32 = 4
+
+pub const EMPTY: u32 = 0
+pub const FLYING: u32 = 1
+pub const CAUGHT: u32 = 2
+/// Chosen in a duel but not launched yet.
+pub const LOADED: u32 = 3
+
+pub const MAX_PREY: u64 = 24
+pub const MAX_BONDS: u64 = 6
+pub const NO_THREAD: u32 = 4294967295
+
+/// Glue between prey and spiral silk.
+pub const GLUE_STIFFNESS: f64 = 300.0
+pub const GLUE_DAMPING: f64 = 1.0
+/// How hard a radius pushes back on prey pressing into it.
+pub const BUMP_STIFFNESS: f64 = 3000.0
+pub const BUMP_DAMPING: f64 = 0.5
+
+/// Prey counts as caught once it has hung this slowly for this many ticks.
+pub const CALM_SPEED: f64 = 0.5
+pub const CALM_TICKS: u32 = 60
+
+/// 280 bytes: 26 f64 values, fourteen u32 values, then two f64 values.
+@repr(C)
+pub struct Prey {
+    x: f64 // byte 0
+    y: f64 // 8
+    vx: f64 // 16
+    vy: f64 // 24
+    fx: f64 // 32, scratch
+    fy: f64 // 40, scratch
+    mass: f64 // 48
+    radius: f64 // 56
+    // Each bond glues the prey to a point on a thread, at a fixed offset.
+    ox: [f64; 6] // 64
+    oy: [f64; 6] // 112
+    along: [f64; 6] // 160, 0 at the thread's first node and 1 at its second
+    bond: [u32; 6] // 208, thread index or NO_THREAD
+    kind: u32 // 232
+    state: u32 // 236, EMPTY, FLYING, CAUGHT, or LOADED
+    side: u32 // 240, 0 when thrown from the left, 1 from the right, 2 for a stray still in the air
+    calm: u32 // 244, ticks spent hanging nearly still
+    busy: u32 // 248, duel only: ticks spent stuck and struggling
+    wrap: u32 // 252, duel only: ticks a spider has spent wrapping it
+    stray: u32 // 256, duel only: 1 if nobody threw it
+    clear: u32 // 260, duel only: 1 for a bug flying in front of the webs, 2 for one leaving for good
+    goal_x: f64 // 264, duel only: where a stray is heading
+    goal_y: f64 // 272
+}
+
+pub fn Prey.empty() -> Prey {
+    Prey {
+        x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, fx: 0.0, fy: 0.0, mass: 1.0, radius: 0.0
+        ox: [0.0; 6], oy: [0.0; 6], along: [0.0; 6], bond: [NO_THREAD; 6]
+        kind: GNAT, state: EMPTY, side: 0, calm: 0, busy: 0, wrap: 0, stray: 0, clear: 0, goal_x: 0.0, goal_y: 0.0
+    }
+}
+
+pub fn Prey.of(kind: u32, x: f64, y: f64, vx: f64, vy: f64) -> Prey {
+    let p = Prey { x, y, vx, vy, kind, state: FLYING, mass: 0.012, radius: 0.03, ..Prey.empty() }
+    if kind == MOTH {
+        p.mass = 0.08
+        p.radius = 0.055
+    }
+    if kind == BEETLE {
+        p.mass = 0.6
+        p.radius = 0.07
+    }
+    if kind == BUTTERFLY {
+        p.mass = 0.25
+        p.radius = 0.12
+    }
+    if kind == WASP {
+        p.mass = 0.3
+        p.radius = 0.07
+    }
+    p
+}
+
+/// Silk earned for catching this kind.
+pub fn silk_value(kind: u32) -> u32 {
+    if kind == BEETLE { 8 } else { if kind == MOTH { 3 } else { 1 } }
+}
+
+pub fn Prey.is_out(p: Prey) -> bool { p.state == FLYING || p.state == CAUGHT }
+
+pub fn Prey.bonds(p: Prey) -> u32 {
+    let n: u32 = 0
+    for i in 0..MAX_BONDS { if p.bond[i] != NO_THREAD { n += 1 } }
+    n
+}
+
+/// Most threads this kind can be glued to at once. Beetles have slick shells.
+fn grip(kind: u32) -> u32 { if kind == BEETLE { 3 } else { 6 } }
+
+fn snap(mut t: Thread) {
+    t.broken = 1
+    t.strain = 0.0
+    t.tension = 0.0
+}
+
+/// Whether flying prey can hit this thread. Frame, signal, and temporary threads are out of its way.
+pub fn Thread.touches_prey(t: Thread) -> bool { t.kind == RADIAL || t.kind == SPIRAL }
+
+/// Sideways force that cuts a thread.
+fn cut_force(t: Thread) -> f64 { t.stiffness * t.limit }
+
+/// Set the forces on one prey and add the opposite forces to the web.
+/// Call between `gather_forces` and `move_nodes`.
+pub fn press(mut p: Prey, mut nodes: [Node], mut threads: [Thread]) {
+    p.fx = 0.0
+    p.fy = GRAVITY * p.mass
+
+    for k in 0..MAX_BONDS {
+        if p.bond[k] != NO_THREAD {
+            let i = p.bond[k].to_u64()
+            if threads[i].broken == 1 {
+                p.bond[k] = NO_THREAD
+            } else {
+                let a = threads[i].a.to_u64()
+                let b = threads[i].b.to_u64()
+                let v = p.along[k]
+                let u = 1.0 - v
+                let cx = nodes[a].x * u + nodes[b].x * v
+                let cy = nodes[a].y * u + nodes[b].y * v
+                let rx = nodes[a].vx * u + nodes[b].vx * v - p.vx
+                let ry = nodes[a].vy * u + nodes[b].vy * v - p.vy
+                let fx = GLUE_STIFFNESS * (cx - p.x - p.ox[k]) + GLUE_DAMPING * rx
+                let fy = GLUE_STIFFNESS * (cy - p.y - p.oy[k]) + GLUE_DAMPING * ry
+                let cut = cut_force(threads[i])
+                p.fx += fx
+                p.fy += fy
+                nodes[a].fx = nodes[a].fx - fx * u
+                nodes[a].fy = nodes[a].fy - fy * u
+                nodes[b].fx = nodes[b].fx - fx * v
+                nodes[b].fy = nodes[b].fy - fy * v
+                if fx * fx + fy * fy > cut * cut {
+                    snap(mut threads[i])
+                    p.bond[k] = NO_THREAD
+                }
+            }
+        }
+    }
+
+    for i in 0..threads.len() {
+        // Prey flies past the frame, and past its thrower's own web.
+        if threads[i].broken == 0 && threads[i].touches_prey() && threads[i].owner != p.side {
+            let a = threads[i].a.to_u64()
+            let b = threads[i].b.to_u64()
+            let ex = nodes[b].x - nodes[a].x
+            let ey = nodes[b].y - nodes[a].y
+            let qx = p.x - nodes[a].x
+            let qy = p.y - nodes[a].y
+            let len2 = ex * ex + ey * ey
+            let reach = p.radius * p.radius
+            // Cheap test first: skip threads that are clearly out of reach.
+            if len2 > 0.0 && qx * qx + qy * qy < 2.0 * (len2 + reach) + 0.01 {
+                let v = std.f64.max(0.0, std.f64.min(1.0, (qx * ex + qy * ey) / len2))
+                let dx = qx - ex * v
+                let dy = qy - ey * v
+                let gap2 = dx * dx + dy * dy
+                if gap2 < reach {
+                    if threads[i].kind == SPIRAL {
+                        stick(mut p, i.to_u32(), v, -dx, -dy)
+                        // From here on a stray counts as thrown at the web that caught it.
+                        if p.side == NOBODY_THREW { p.side = 1 - threads[i].owner }
+                    } else {
+                        bump(mut p, mut nodes, mut threads[i], v, dx, dy, std.f64.sqrt(gap2))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Glue the prey to a thread, unless it is already glued there or has no free bond.
+fn stick(mut p: Prey, thread: u32, v: f64, ox: f64, oy: f64) {
+    let free = MAX_BONDS
+    for k in 0..MAX_BONDS {
+        if p.bond[k] == thread { return }
+        if p.bond[k] == NO_THREAD && free == MAX_BONDS { free = k }
+    }
+    if free == MAX_BONDS || p.bonds() >= grip(p.kind) { return }
+    p.bond[free] = thread
+    p.along[free] = v
+    p.ox[free] = ox
+    p.oy[free] = oy
+}
+
+/// Push prey away from a radius. A radius breaks if the prey's center reaches it.
+fn bump(mut p: Prey, mut nodes: [Node], mut t: Thread, v: f64, dx: f64, dy: f64, gap: f64) {
+    if gap < p.radius * 0.1 {
+        snap(mut t)
+        return
+    }
+    let a = t.a.to_u64()
+    let b = t.b.to_u64()
+    let u = 1.0 - v
+    let nx = dx / gap
+    let ny = dy / gap
+    let away = (p.vx - nodes[a].vx * u - nodes[b].vx * v) * nx + (p.vy - nodes[a].vy * u - nodes[b].vy * v) * ny
+    let f = BUMP_STIFFNESS * (p.radius - gap) - BUMP_DAMPING * away
+    if f > 0.0 {
+        p.fx += f * nx
+        p.fy += f * ny
+        nodes[a].fx = nodes[a].fx - f * nx * u
+        nodes[a].fy = nodes[a].fy - f * ny * u
+        nodes[b].fx = nodes[b].fx - f * nx * v
+        nodes[b].fy = nodes[b].fy - f * ny * v
+    }
+}
+
+pub fn Prey.advance(mut p: Prey, dt: f64) {
+    p.vx = p.vx + p.fx / p.mass * dt
+    p.vy = p.vy + p.fy / p.mass * dt
+    p.x = p.x + p.vx * dt
+    p.y = p.y + p.vy * dt
+}

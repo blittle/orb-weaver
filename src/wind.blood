@@ -1,0 +1,170 @@
+namespace orbweaver
+
+// Each round has one steady breeze, shown before anyone aims. It bends flights and sways
+// webs. Three to five stray bugs that belong to nobody also turn up each round.
+
+/// Sideways speed gained per second in a full-strength wind, for a gnat, moth, or beetle.
+pub const WIND_PULL: [f64; 5] = [16.0, 6.0, 1.0, 5.0, 2.0]
+/// The same for silk, which only sways. Gusts change it; flights feel a steady wind,
+/// so the aiming dots stay true.
+pub const WIND_SWAY: f64 = 1.5
+/// Owner of a stray bug until it sticks to a web.
+pub const NOBODY_THREW: u32 = 2
+pub const STRAY_SPEED: f64 = 1.5
+/// One in this many of a stray's hops ends in a web.
+pub const BLUNDER: u32 = 10
+/// Ticks before a stray gives up on where it was going.
+pub const STRAY_PATIENCE: u32 = 600
+
+/// Moving air. Values run from -1 to 1; y points down.
+@derive(Copy)
+pub struct Air { x: f64 = 0.0, y: f64 = 0.0, gust: f64 = 0.0 }
+
+/// The round's wind and how many strays come. Rounds go in pairs: the second has the
+/// mirror image of the first, so neither side is favored.
+fn weather(mut d: Duel) {
+    let r = Rng.new(d.seed ^ ((d.round + 1) / 2 * 52711 + 977))
+    let x = (25 + r.pick(76)).to_i32()
+    let y = r.pick(121).to_i32() - 60
+    let left = r.pick(2) == 0
+    if left != (d.round % 2 == 0) { x = -x }
+    d.wind = [x, y]
+    d.guest = 3 + r.pick(3)
+}
+
+pub fn Duel.air(d: Duel) -> Air {
+    let t = d.tick.to_f64() * DT
+    let gust = (0.6 + 0.25 * std.f64.sin(t * 2.1) + 0.15 * std.f64.sin(t * 5.3))
+    Air { x: d.wind[0].to_f64() / 100.0, y: d.wind[1].to_f64() / 100.0, gust }
+}
+
+/// Ticks between chances for one new stray to arrive.
+pub const NEWCOMER_TICKS: u32 = 480
+
+/// Bring the number of strays up to this round's count. New ones fly in from the edges.
+/// They fill the prey array from its end, so throws keep the places at its start.
+fn invite(d: Duel, mut prey: [Prey], most: u32) {
+    let r = Rng.new(d.seed ^ (d.round * 31337 + d.tick % 500000 * 613 + 4242))
+    let came: u32 = 0
+    let here: u32 = 0
+    for i in 0..prey.len() { if prey[i].state != EMPTY && prey[i].stray == 1 && prey[i].clear != 2 && prey[i].kind != BUTTERFLY { here += 1 } }
+    for k in 0..prey.len() {
+        let i = prey.len() - 1 - k
+        if here < d.guest && came < most && prey[i].state == EMPTY {
+            let edge = if r.pick(2) == 0 { -4.3 } else { 4.3 }
+            let p = Prey.of(if r.pick(3) == 0 { MOTH } else { GNAT }, edge, r.range(-1.6, 1.4), 0.0, 0.0)
+            p.side = NOBODY_THREW
+            p.stray = 1
+            p.clear = 1
+            p.goal_x = r.range(-3.4, 3.4)
+            p.goal_y = r.range(-1.5, 1.4)
+            prey[i] = p
+            here += 1
+            came += 1
+        }
+    }
+}
+
+/// One chance in this many, every NEWCOMER_TICKS from round 2 on, that a butterfly comes by.
+pub const BUTTERFLY_RARITY: u32 = 20
+/// Places a butterfly visits before it leaves, and how often one of them is a web: 1 in this many.
+pub const BUTTERFLY_STOPS: u32 = 5
+pub const BUTTERFLY_BLUNDER: u32 = 6
+
+/// Let a butterfly in now and then, never two at once.
+fn flutter_by(d: Duel, mut prey: [Prey]) {
+    let r = Rng.new(d.seed ^ (d.round * 7717 + d.tick % 500000 * 919 + 77))
+    if d.round < 2 || r.pick(BUTTERFLY_RARITY) != 0 { return }
+    for i in 0..prey.len() { if prey[i].state != EMPTY && prey[i].kind == BUTTERFLY { return } }
+    for k in 0..prey.len() {
+        let i = prey.len() - 1 - k
+        if prey[i].state == EMPTY {
+            prey[i] = butterfly(if r.pick(2) == 0 { -4.6 } else { 4.6 }, r.range(-1.4, 1.0))
+            prey[i].goal_x = r.range(-3.0, 3.0)
+            prey[i].goal_y = r.range(-1.3, 1.2)
+            return
+        }
+    }
+}
+
+fn butterfly(x: f64, y: f64) -> Prey {
+    let p = Prey.of(BUTTERFLY, x, y, 0.0, 0.0)
+    p.side = NOBODY_THREW
+    p.stray = 1
+    p.clear = 1
+    p
+}
+
+/// Keep strays roaming. Each flies from place to place in front of the webs, and now and
+/// then blunders into one. One that tears itself loose flies on.
+fn wander(d: Duel, nodes: [Node], mut prey: [Prey]) {
+    // A wrapped or lost stray is replaced, however long a turn lasts.
+    if d.tick % NEWCOMER_TICKS == 0 {
+        invite(d, mut prey, 1)
+        flutter_by(d, mut prey)
+    }
+    for i in 0..prey.len() {
+        if prey[i].stray == 1 && prey[i].state == FLYING {
+            if prey[i].side != NOBODY_THREW && prey[i].bonds() == 0 && !prey[i].is_wrapped() {
+                prey[i].side = NOBODY_THREW
+                prey[i].clear = 1
+                prey[i].wrap = 0
+                prey[i].busy = 0
+                prey[i].calm = STRAY_PATIENCE
+                // One wrecked patch is enough. A butterfly that breaks free leaves.
+                if prey[i].kind == BUTTERFLY { prey[i].escape() }
+            }
+            if prey[i].side == NOBODY_THREW && prey[i].clear != 2 {
+                let dx = prey[i].goal_x - prey[i].x
+                let dy = prey[i].goal_y - prey[i].y
+                prey[i].calm += 1
+                if dx * dx + dy * dy < 0.12 || prey[i].calm > STRAY_PATIENCE {
+                    let r = Rng.new(d.seed ^ (d.tick % 500000 * 7919 + i.to_u32() * 104729))
+                    prey[i].calm = 0
+                    // While a butterfly flies, `busy` counts the places it has visited.
+                    let fancy = prey[i].kind == BUTTERFLY
+                    if fancy { prey[i].busy += 1 }
+                    if fancy && prey[i].busy > BUTTERFLY_STOPS {
+                        prey[i].escape()
+                    } else { if r.pick(if fancy { BUTTERFLY_BLUNDER } else { BLUNDER }) == 0 {
+                        let hub = (d.hub + r.pick(2) * d.nodes / 2).to_u64()
+                        prey[i].clear = 0
+                        prey[i].goal_x = nodes[hub].x + r.range(-0.6, 0.6)
+                        prey[i].goal_y = nodes[hub].y + r.range(-0.6, 0.6)
+                    } else {
+                        prey[i].clear = 1
+                        prey[i].goal_x = r.range(-3.6, 3.6)
+                        prey[i].goal_y = r.range(-1.6, 1.5)
+                    } }
+                }
+            }
+        }
+    }
+}
+
+/// Add the wind to forces already gathered for silk.
+fn blow_web(mut nodes: [Node], air: Air) {
+    let push = WIND_SWAY * air.x * air.gust
+    for i in 0..nodes.len() { nodes[i].fx = nodes[i].fx + push * nodes[i].mass }
+}
+
+/// Add the wind to one flying bug. Stuck bugs are held by the web instead.
+fn blow_prey(mut p: Prey, air: Air) {
+    if p.side == NOBODY_THREW {
+        // A stray flies under its own power, steering for its goal and weaving as it goes.
+        let dx = p.goal_x - p.x
+        let dy = p.goal_y - p.y
+        let far = std.f64.max(std.f64.sqrt(dx * dx + dy * dy), 0.001)
+        // Beetles and wasps never stray in a duel. In the single-player day they come in fast.
+        let pace = STRAY_SPEED * if p.kind == BEETLE { 1.7 } else { if p.kind == WASP { 1.4 } else { 1.0 } }
+        let vx = dx / far * pace
+        let vy = dy / far * pace + 0.8 * std.f64.sin(p.x * 6.0)
+        p.fx = p.fx + p.mass * 6.0 * (vx - p.vx)
+        p.fy = p.fy + p.mass * (6.0 * (vy - p.vy) - GRAVITY)
+        return
+    }
+    if p.bonds() > 0 { return }
+    let pull = WIND_PULL[p.kind.to_u64()] * p.mass
+    p.fx = p.fx + pull * air.x
+    p.fy = p.fy + pull * air.y
+}

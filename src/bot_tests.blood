@@ -1,0 +1,69 @@
+namespace orbweaver
+
+fn Match.bot(mut m: Match, skill: u32, style: u32) -> u32 {
+    let v = bot_move(m.duel, m.nodes, m.threads, skill, style)
+    m.submit(v.player, v.action, v.what, v.angle, v.amount)
+}
+
+/// Play out a volley with a bot running each spider.
+fn Match.resolve_bots(mut m: Match, skill: [u32; 2]) {
+    while m.duel.phase == RESOLVE {
+        for p in 0..2 {
+            let what = bot_wrap(m.duel, m.prey, p.to_u32(), skill[p])
+            if what != NO_PREY { assert m.submit(p.to_u32(), DO_WRAP, what, 0, 0) == OK }
+        }
+        m.tick()
+    }
+}
+
+@tag("duel")
+test "bot matches finish without a refused move" (seed: u64) {
+    let m = Match.new((seed * 31 + 3).to_u32())
+    let r = rng_for(seed)
+    let skill: [u32; 2] = [r.pick(3), r.pick(3)]
+    let style: [u32; 2] = [r.pick(3), r.pick(3)]
+    let moves: u32 = 0
+    while m.duel.phase != OVER {
+        let p = m.duel.active.to_u64()
+        assert m.bot(skill[p], style[p]) == OK
+        moves += 1
+        assert moves < 1000
+        m.resolve_bots(skill)
+    }
+    assert m.duel.winner != UNDECIDED
+}
+
+@tag("rules")
+test "the bot chooses the same move for the same state, and changes nothing by choosing" {
+    let m = Match.new(8)
+    let before = m.hash()
+    let a = bot_move(m.duel, m.nodes, m.threads, NORMAL, BALANCED)
+    let b = bot_move(m.duel, m.nodes, m.threads, NORMAL, BALANCED)
+    assert a.action == b.action && a.what == b.what && a.angle == b.angle && a.amount == b.amount
+    assert m.hash() == before
+}
+
+@tag("rules")
+test "the bot mends before anything else" {
+    let m = Match.new(8)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    let hub = m.duel.hub
+    let cut: u32 = 0
+    for i in 0..m.threads.len() { if cut < 4 && m.threads[i].kind == RADIAL && m.threads[i].b == hub { snap(mut m.threads[i]); cut += 1 } }
+    let v = bot_move(m.duel, m.nodes, m.threads, NORMAL, BALANCED)
+    assert v.action == DO_JOB && v.what == REPAIR
+    let w = bot_move(m.duel, m.nodes, m.threads, NORMAL, NEVER_MENDS)
+    assert w.what != REPAIR || w.action != DO_JOB
+}
+
+@tag("rules")
+test "beetles stay out of the first rounds and stay limited after them" (seed: u64) {
+    let m = Match.new((seed * 13 + 1).to_u32())
+    assert m.duel.hands[2] == 0
+    for round in 2..11 {
+        m.duel.round = round.to_u32()
+        deal(mut m.duel)
+        assert m.duel.hands[2] <= most_beetles(round.to_u32())
+        assert m.duel.hands[0] + m.duel.hands[1] + m.duel.hands[2] == HAND
+    }
+}

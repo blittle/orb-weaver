@@ -1,0 +1,346 @@
+namespace orbweaver
+
+// How she gets about: along threads and branches, or on her safety line.
+
+pub const NONE: u32 = 4294967295
+pub const ON_SILK: u32 = 0
+pub const ON_LINE: u32 = 1
+
+/// Distance covered in a second on spokes, frame, and branches.
+pub const WALK_SPEED: f64 = 1.15
+/// Share of that speed on sticky silk, which she has to step over carefully.
+pub const STICKY_PACE: f64 = 0.5
+pub const SPIDER_WEIGHT: f64 = 0.22
+pub const CLIMB_SPEED: f64 = 0.8
+/// How far she falls before the line catches her, and how far when she drops on purpose.
+pub const SLIP: f64 = 0.35
+pub const DROP: f64 = 1.25
+/// How near a click must be to a thread.
+pub const CLICK_REACH: f64 = 0.35
+
+/// 1648 bytes: nine f64 values, ten u32 values, then the route.
+@repr(C)
+pub struct Walker {
+    x: f64 // byte 0
+    y: f64 // 8
+    vx: f64 // 16
+    vy: f64 // 24
+    line: f64 // 32, length of the safety line
+    at: f64 // 40, place on her thread, from 0 at its first node to 1 at its second
+    goal_at: f64 // 48
+    gx: f64 // 56, where the goal is now
+    gy: f64 // 64
+    mode: u32 // 72, ON_SILK or ON_LINE
+    thread: u32 // 76, the thread under her
+    goal: u32 // 80, the thread she is heading for, or NONE
+    tie: u32 // 84, node her safety line hangs from
+    wait: u32 // 88, ticks before she climbs back
+    stay: u32 // 92, 1 while she chooses to hang
+    heading: u32 // 96, 0 toward the thread's first node, 1 toward its second
+    seen: u32 // 100, broken threads when the route was found
+    lost: u32 // 104, 1 if her last goal could not be reached
+    moving: u32 // 108
+    way: [u32; 384] // 112, the thread to take from each node, or NONE
+}
+
+pub fn Walker.new() -> Walker {
+    Walker {
+        x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, line: 0.0, at: 0.0, goal_at: 0.0, gx: 0.0, gy: 0.0
+        mode: ON_SILK, thread: 0, goal: NONE, tie: 0, wait: 0, stay: 0, heading: 0, seen: 0, lost: 0, moving: 0
+        way: [NONE; 384]
+    }
+}
+
+fn pace(kind: u32) -> f64 { if kind == SPIRAL { STICKY_PACE } else { 1.0 } }
+
+fn count_broken(threads: [Thread]) -> u32 {
+    let n: u32 = 0
+    for i in 0..threads.len() { n += threads[i].broken }
+    n
+}
+
+/// Find the quickest way to the goal from every node. Returns false if she cannot get there.
+fn route(mut w: Walker, threads: [Thread]) -> bool {
+    let far = 1000000.0
+    let cost: [f64; 384] = [far; 384]
+    for i in 0..384 { w.way[i] = NONE }
+    let g = w.goal.to_u64()
+    let whole = threads[g].rest / pace(threads[g].kind)
+    cost[threads[g].a.to_u64()] = w.goal_at * whole
+    cost[threads[g].b.to_u64()] = (1.0 - w.goal_at) * whole
+    w.way[threads[g].a.to_u64()] = w.goal
+    w.way[threads[g].b.to_u64()] = w.goal
+    let more = true
+    while more {
+        more = false
+        for i in 0..threads.len() {
+            if threads[i].broken == 0 {
+                let a = threads[i].a.to_u64()
+                let b = threads[i].b.to_u64()
+                let c = threads[i].rest / pace(threads[i].kind)
+                if cost[a] + c < cost[b] {
+                    cost[b] = cost[a] + c
+                    w.way[b] = i.to_u32()
+                    more = true
+                }
+                if cost[b] + c < cost[a] {
+                    cost[a] = cost[b] + c
+                    w.way[a] = i.to_u32()
+                    more = true
+                }
+            }
+        }
+    }
+    if w.mode == ON_LINE { return cost[w.tie.to_u64()] < far }
+    if w.thread == w.goal { return true }
+    let t = w.thread.to_u64()
+    let c = threads[t].rest / pace(threads[t].kind)
+    let via_a = cost[threads[t].a.to_u64()] + w.at * c
+    let via_b = cost[threads[t].b.to_u64()] + (1.0 - w.at) * c
+    w.heading = if via_b < via_a { 1 } else { 0 }
+    std.f64.min(via_a, via_b) < far
+}
+
+/// Nearest place to stand to a point, as a thread and a share along it. NONE if nothing is in reach.
+fn nearest(nodes: [Node], threads: [Thread], on: Vec<bool>, x: f64, y: f64, reach: f64, mut at: f64) -> u32 {
+    let best = NONE
+    let near = reach * reach
+    for i in 0..threads.len() {
+        let a = threads[i].a.to_u64()
+        let b = threads[i].b.to_u64()
+        if threads[i].broken == 0 && on[a] {
+            let ex = nodes[b].x - nodes[a].x
+            let ey = nodes[b].y - nodes[a].y
+            let qx = x - nodes[a].x
+            let qy = y - nodes[a].y
+            let len2 = ex * ex + ey * ey
+            let v = if len2 > 0.0 { std.f64.max(0.0, std.f64.min(1.0, (qx * ex + qy * ey) / len2)) } else { 0.0 }
+            let gap2 = (qx - ex * v) * (qx - ex * v) + (qy - ey * v) * (qy - ey * v)
+            // The signal thread runs in front of the web, so silk she can work on wins.
+            if threads[i].kind == SIGNAL { gap2 = gap2 * 4.0 + 0.0004 }
+            if gap2 < near {
+                near = gap2
+                best = i.to_u32()
+                at = v
+            }
+        }
+    }
+    best
+}
+
+/// Head for the standing thread nearest a point. Returns false if there is none in reach or no way there.
+pub fn Walker.send(mut w: Walker, nodes: [Node], threads: [Thread], x: f64, y: f64, reach: f64) -> bool {
+    if !(x > -100.0 && x < 100.0 && y > -100.0 && y < 100.0) { return false }
+    let at = 0.0
+    let goal = nearest(nodes, threads, attached(nodes, threads), x, y, reach, mut at)
+    if goal == NONE { return false }
+    w.aim(nodes, threads, goal, at)
+}
+
+fn Walker.aim(mut w: Walker, nodes: [Node], threads: [Thread], goal: u32, at: f64) -> bool {
+    w.goal = goal
+    w.goal_at = at
+    w.seen = count_broken(threads)
+    w.lost = 0
+    if !route(mut w, threads) {
+        w.goal = NONE
+        w.lost = 1
+        return false
+    }
+    w.mark(nodes, threads)
+    true
+}
+
+/// Head for a node, such as the hub or the leaf.
+pub fn Walker.send_home(mut w: Walker, nodes: [Node], threads: [Thread], node: u32) -> bool {
+    for i in 0..threads.len() {
+        if threads[i].broken == 0 && (threads[i].a == node || threads[i].b == node) {
+            return w.aim(nodes, threads, i.to_u32(), if threads[i].a == node { 0.0 } else { 1.0 })
+        }
+    }
+    false
+}
+
+/// Remember where the goal is, so a new one can be found nearby if its thread breaks.
+fn Walker.mark(mut w: Walker, nodes: [Node], threads: [Thread]) {
+    if w.goal == NONE { return }
+    let t = w.goal.to_u64()
+    let a = threads[t].a.to_u64()
+    let b = threads[t].b.to_u64()
+    w.gx = nodes[a].x + (nodes[b].x - nodes[a].x) * w.goal_at
+    w.gy = nodes[a].y + (nodes[b].y - nodes[a].y) * w.goal_at
+}
+
+/// Put her on a thread at a node.
+pub fn Walker.stand(mut w: Walker, nodes: [Node], threads: [Thread], node: u32) {
+    for i in 0..threads.len() {
+        if threads[i].broken == 0 && (threads[i].a == node || threads[i].b == node) {
+            w.thread = i.to_u32()
+            w.at = if threads[i].a == node { 0.0 } else { 1.0 }
+        }
+    }
+    w.mode = ON_SILK
+    w.stay = 0
+    w.vx = 0.0
+    w.vy = 0.0
+    w.x = nodes[node.to_u64()].x
+    w.y = nodes[node.to_u64()].y
+}
+
+/// Leave the silk on a safety line tied to the nearest silk that still holds.
+fn Walker.fall(mut w: Walker, nodes: [Node], threads: [Thread], depth: f64) {
+    w.tie_on(nodes, threads)
+    let dx = w.x - nodes[w.tie.to_u64()].x
+    let dy = w.y - nodes[w.tie.to_u64()].y
+    w.line = std.f64.sqrt(dx * dx + dy * dy) + depth
+    w.mode = ON_LINE
+    w.wait = 50
+    w.vx = 0.0
+    w.vy = 0.0
+}
+
+fn Walker.tie_on(mut w: Walker, nodes: [Node], threads: [Thread]) {
+    let on = attached(nodes, threads)
+    let held = held_nodes(nodes, threads)
+    let near = 1000000.0
+    for i in 0..nodes.len() {
+        if on[i] && held[i] {
+            let dx = w.x - nodes[i].x
+            let dy = w.y - nodes[i].y
+            // Better a little farther away than below her.
+            let d = dx * dx + dy * dy + if dy < 0.0 { 0.05 } else { 0.0 }
+            if d < near {
+                near = d
+                w.tie = i.to_u32()
+            }
+        }
+    }
+}
+
+/// Hang her weight on the web for the coming tick.
+pub fn Walker.weigh(w: Walker, mut nodes: [Node], threads: [Thread]) {
+    for i in 0..nodes.len() { nodes[i].load = 0.0 }
+    if w.mode == ON_LINE {
+        nodes[w.tie.to_u64()].load = SPIDER_WEIGHT
+        return
+    }
+    let t = w.thread.to_u64()
+    nodes[threads[t].a.to_u64()].load = SPIDER_WEIGHT * (1.0 - w.at)
+    nodes[threads[t].b.to_u64()].load = SPIDER_WEIGHT * w.at
+}
+
+/// When silk has broken, fall if it held her, and find another way to where she was going.
+pub fn Walker.catch_up(mut w: Walker, nodes: [Node], threads: [Thread]) {
+    let broken = count_broken(threads)
+    if broken != w.seen {
+        w.seen = broken
+        let on = attached(nodes, threads)
+        if w.mode == ON_SILK && (threads[w.thread.to_u64()].broken == 1 || !on[threads[w.thread.to_u64()].a.to_u64()]) {
+            w.fall(nodes, threads, SLIP)
+        }
+        if w.mode == ON_LINE { if !on[w.tie.to_u64()] || !held_nodes(nodes, threads)[w.tie.to_u64()] {
+            let old = w.line
+            w.fall(nodes, threads, SLIP)
+            w.line = std.f64.max(w.line, old)
+        } }
+        if w.goal != NONE {
+            let g = w.goal.to_u64()
+            if threads[g].broken == 1 || !on[threads[g].a.to_u64()] {
+                if !w.send(nodes, threads, w.gx, w.gy, 0.6) {
+                    w.goal = NONE
+                    w.lost = 1
+                }
+            } else {
+                if !route(mut w, threads) {
+                    w.goal = NONE
+                    w.lost = 1
+                }
+            }
+        }
+    }
+}
+
+/// One tick of walking, falling, hanging, or climbing. `speed` scales how fast she walks.
+pub fn Walker.tick(mut w: Walker, nodes: [Node], threads: [Thread], speed: f64) {
+    let was_x = w.x
+    let was_y = w.y
+    let walked = false
+    w.catch_up(nodes, threads)
+    if w.mode == ON_LINE {
+        w.hang(nodes, threads)
+        w.moving = 1
+        if w.stay == 1 && w.wait == 0 { w.moving = 0 }
+        w.mark(nodes, threads)
+        return
+    }
+    let left = WALK_SPEED * speed * DT
+    let hops: u32 = 0
+    while w.goal != NONE && left > 0.0 && hops < 12 {
+        hops += 1
+        let t = w.thread.to_u64()
+        let a = threads[t].a.to_u64()
+        let b = threads[t].b.to_u64()
+        let dx = nodes[b].x - nodes[a].x
+        let dy = nodes[b].y - nodes[a].y
+        let len = std.f64.max(std.f64.sqrt(dx * dx + dy * dy), 0.0001)
+        let slow = pace(threads[t].kind)
+        let end = if w.thread == w.goal { w.goal_at } else { w.heading.to_f64() }
+        let need = std.f64.abs(end - w.at) * len / slow
+        walked = true
+        if need > left {
+            let step = left * slow / len
+            w.at = if end > w.at { w.at + step } else { w.at - step }
+            left = 0.0
+        } else {
+            left -= need
+            w.at = end
+            if w.thread == w.goal {
+                w.goal = NONE
+            } else {
+                let node = if w.heading == 1 { threads[t].b } else { threads[t].a }
+                w.thread = w.way[node.to_u64()]
+                w.at = if threads[w.thread.to_u64()].a == node { 0.0 } else { 1.0 }
+                w.heading = if w.at == 0.0 { 1 } else { 0 }
+            }
+        }
+    }
+    w.moving = if walked { 1 } else { 0 }
+    w.mark(nodes, threads)
+    let t = w.thread.to_u64()
+    let a = threads[t].a.to_u64()
+    let b = threads[t].b.to_u64()
+    w.x = nodes[a].x + (nodes[b].x - nodes[a].x) * w.at
+    w.y = nodes[a].y + (nodes[b].y - nodes[a].y) * w.at
+    w.vx = (w.x - was_x) / DT
+    w.vy = (w.y - was_y) / DT
+}
+
+fn Walker.hang(mut w: Walker, nodes: [Node], threads: [Thread]) {
+    let k = w.tie.to_u64()
+    if w.wait > 0 { w.wait -= 1 }
+    if w.wait == 0 && w.stay == 0 { w.line -= CLIMB_SPEED * DT }
+    if w.line < 0.04 {
+        w.stand(nodes, threads, w.tie)
+        if w.goal != NONE { if !route(mut w, threads) {
+            w.goal = NONE
+            w.lost = 1
+        } }
+        return
+    }
+    let was_x = w.x
+    let was_y = w.y
+    w.vy += GRAVITY * DT
+    w.vx = w.vx * 0.985
+    w.vy = w.vy * 0.985
+    w.x += w.vx * DT
+    w.y += w.vy * DT
+    let dx = w.x - nodes[k].x
+    let dy = w.y - nodes[k].y
+    let d = std.f64.sqrt(dx * dx + dy * dy)
+    if d > w.line {
+        w.x = nodes[k].x + dx / d * w.line
+        w.y = nodes[k].y + dy / d * w.line
+        w.vx = (w.x - was_x) / DT
+        w.vy = (w.y - was_y) / DT
+    }
+}

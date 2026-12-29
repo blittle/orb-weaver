@@ -1,0 +1,126 @@
+namespace orbweaver
+
+/// Seconds per tick. Every run uses this fixed step.
+pub const DT: f64 = 1.0 / 120.0
+
+/// One point mass tied to a fixed anchor by a damped spring.
+/// The page owns this memory, as ten consecutive f64 values in this order.
+@repr(C)
+pub struct Spring {
+    ax: f64
+    ay: f64
+    x: f64
+    y: f64
+    vx: f64
+    vy: f64
+    rest: f64
+    stiffness: f64
+    damping: f64
+    mass: f64
+}
+
+pub fn Spring.length(s: Spring) -> f64 {
+    let dx = s.x - s.ax
+    let dy = s.y - s.ay
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+pub fn Spring.energy(s: Spring) -> f64 {
+    let stretch = s.length() - s.rest
+    0.5 * s.mass * (s.vx * s.vx + s.vy * s.vy) + 0.5 * s.stiffness * stretch * stretch
+}
+
+/// Advance one tick with semi-implicit Euler: velocity first, then position.
+pub fn Spring.tick(mut s: Spring) {
+    let dx = s.x - s.ax
+    let dy = s.y - s.ay
+    let len = std.f64.sqrt(dx * dx + dy * dy)
+    // At the anchor the spring has no direction, so it exerts no force.
+    if len > 0.000000001 {
+        let nx = dx / len
+        let ny = dy / len
+        let along = s.vx * nx + s.vy * ny
+        let force = -(s.stiffness * (len - s.rest)) - s.damping * along
+        let kick = force / s.mass * DT
+        s.vx = s.vx + kick * nx
+        s.vy = s.vy + kick * ny
+    }
+    s.x = s.x + s.vx * DT
+    s.y = s.y + s.vy * DT
+}
+
+pub const HASH_START: u64 = 14695981039346656037
+
+/// Fold one value's exact bits into a running FNV-1a style hash.
+@overflow(wrap)
+pub fn hash_f64(h: u64, v: f64) -> u64 {
+    (h ^ std.f64.to_bits(v)) * 1099511628211
+}
+
+pub fn Spring.hash(s: Spring, h: u64) -> u64 {
+    let r = hash_f64(h, s.x)
+    r = hash_f64(r, s.y)
+    r = hash_f64(r, s.vx)
+    hash_f64(r, s.vy)
+}
+
+pub fn Spring.demo() -> Spring {
+    Spring { ax: 0.0, ay: 0.0, x: 1.6, y: 0.9, vx: 0.0, vy: 0.0, rest: 1.0, stiffness: 40.0, damping: 2.0, mass: 1.0 }
+}
+
+/// Hash the demo spring's state after every one of `ticks` ticks.
+pub fn trajectory_hash(ticks: u32) -> u64 {
+    let s = Spring.demo()
+    let h = HASH_START
+    for _ in 0..ticks {
+        s.tick()
+        h = s.hash(h)
+    }
+    h
+}
+
+/// Hash `sqrt` over `count` positive, normal values spread across the f64 range.
+pub fn sqrt_hash(count: u32) -> u64 {
+    let r: u32 = 1
+    let h = HASH_START
+    for _ in 0..count {
+        r = mix(r)
+        let high = r.to_u64()
+        r = mix(r)
+        let mantissa = (high << 32 | r.to_u64()) & 4503599627370495
+        r = mix(r)
+        let exponent = (r % 2046 + 1).to_u64()
+        h = hash_f64(h, std.f64.sqrt(std.f64.from_bits(exponent << 52 | mantissa)))
+    }
+    h
+}
+
+@export("spring_init")
+pub fn spring_init(mut s: Spring) { s = Spring.demo() }
+
+/// Most ticks one call may run: ten seconds of simulation.
+pub const MAX_TICKS_PER_CALL: u32 = 1200
+
+/// Advance up to MAX_TICKS_PER_CALL ticks and return how many ran.
+/// The cap stops a negative JavaScript number, which arrives as a huge u32, from freezing the page.
+@export("spring_step")
+pub fn spring_step(mut s: Spring, ticks: u32) -> u32 {
+    let n = std.num.min(ticks, MAX_TICKS_PER_CALL)
+    for _ in 0..n { s.tick() }
+    n
+}
+
+@export("spring_length")
+pub fn spring_length(s: Spring) -> f64 { s.length() }
+
+@export("spring_energy")
+pub fn spring_energy(s: Spring) -> f64 { s.energy() }
+
+@export("sqrt_f64")
+pub fn sqrt_f64(x: f64) -> f64 { std.f64.sqrt(x) }
+
+@export("check_trajectory")
+pub fn check_trajectory(ticks: u32) -> u64 { trajectory_hash(ticks) }
+
+@export("check_sqrt")
+pub fn check_sqrt(count: u32) -> u64 { sqrt_hash(count) }

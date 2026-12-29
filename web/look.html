@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orb-weaver: look test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #070b08; color: #eef1e8; font: 15px/1.4 system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px; background: rgb(7 11 8 / .72); }
+  .bar label { display: flex; gap: 6px; align-items: center; }
+  .bar button { font: inherit; color: inherit; background: #26302a; border: 1px solid #5b6a5f; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  .bar a { color: #cfe0b8; } #fps { font-variant-numeric: tabular-nums; }
+  #error { position: fixed; top: 16px; left: 16px; right: 16px; color: #ffb3a6; }
+</style>
+<canvas id="view"></canvas>
+<p id="error" role="alert"></p>
+<div class="bar">
+  <span>Click the web to pluck it</span>
+  <button id="random">New web</button>
+  <label><input type="checkbox" id="dew" checked> Dew</label>
+  <label><input type="checkbox" id="bloom" checked> Glow</label>
+  <output id="fps"></output>
+  <a href="index.html">Back</a>
+</div>
+<script type="module">
+import { loadCore, ticker, SPIRAL, FRAME } from "./core.js";
+const $ = id => document.getElementById(id);
+
+// Every visual effect here only reads the simulation. Its randomness is separate from the core's seed.
+const COMMON = `#version 300 es
+precision highp float; precision highp sampler2D;
+float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+vec2 hash2(vec2 p){ return vec2(hash(p),hash(p+17.17)); }
+float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+`;
+const FULL = COMMON + `out vec2 uv; void main(){ vec2 p=vec2(gl_VertexID%2,gl_VertexID/2); uv=p; gl_Position=vec4(p*2.-1.,0,1);} `;
+
+// World space: y down, the sun sits at uSun. uView is (scale x, scale y, offset y).
+const WORLD = `uniform vec3 uView; uniform sampler2D uNodes; uniform sampler2D uThreads; uniform vec2 uPixels; uniform vec2 uSun;
+vec2 clip(vec2 w){ return vec2(w.x*uView.x, -(w.y+uView.z)*uView.y); }
+vec2 node(int i){ return texelFetch(uNodes, ivec2(i,0), 0).xy; }
+`;
+
+const BACKGROUND = COMMON + `in vec2 uv; out vec4 o; uniform float uAspect;
+vec3 leaf(vec2 p){
+  float a=noise(p*1.6+3.), b=noise(p*3.1+vec2(9.,2.)), c=noise(vec2(p.x*2.2-p.y*1.3,p.y*.8)+20.);
+  vec3 dark=vec3(.006,.014,.009), mid=vec3(.028,.060,.022), warm=vec3(.13,.13,.035);
+  vec3 col=mix(dark,mid,smoothstep(.25,.8,a)); return mix(col,warm,smoothstep(.5,.95,b*c*1.7)*.6);
+}
+void main(){
+  vec2 p=vec2((uv.x-.5)*uAspect,uv.y-.5);
+  vec2 sun=vec2(.34*min(uAspect,1.5),.36);
+  vec3 col=leaf(p);
+  float d=length((p-sun)*vec2(.9,1.));
+  col+=vec3(1.,.70,.32)*.26*exp(-d*d*11.)+vec3(.50,.46,.17)*.085*exp(-d*2.6);
+  // Out-of-focus points of light, larger and fainter in nearer layers.
+  for(int L=0;L<3;L++){
+    float cell=.11+.07*float(L); vec2 g=p/cell+float(L)*7.3, id=floor(g);
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+      vec2 c=id+vec2(x,y); vec2 h=hash2(c+float(L)*31.); float keep=hash(c+5.5+float(L));
+      vec2 q=(c+.2+.6*h-g)*cell; vec2 at=p+q;
+      float glow=exp(-length(at-sun)*2.6);
+      if(keep>.16+.62*glow) continue;
+      float r=cell*(.26+.3*h.x), e=length(q)/r;
+      float disc=smoothstep(1.,.86,e)*(.62+.38*smoothstep(.5,.95,e));
+      vec3 tint=mix(vec3(.30,.42,.12),vec3(1.,.74,.36),clamp(h.y*.5+glow,0.,1.));
+      col+=tint*disc*(.016+.17*glow)*(.3+.9*h.y)/(1.+.5*float(L));
+    }
+  }
+  o=vec4(col,1);
+}`;
+const COPY = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform vec2 uShift;
+void main(){ o=vec4(texture(uTex,(uv-.5)*.94+.5+uShift).rgb,1); }`;
+
+const TWIG_V = COMMON + WORLD + `layout(location=0) in vec4 seg; layout(location=1) in float wide; out vec2 q; out vec2 world; out float len;
+void main(){ vec2 a=seg.xy,d=normalize(seg.zw-a),n=vec2(-d.y,d.x); len=length(seg.zw-a);
+  float s=float(gl_VertexID%2),t=float(gl_VertexID/2)*2.-1.; float w=wide*(1.+s*.9);
+  world=mix(a-d*wide*.6,seg.zw,s)+n*t*w*1.35; q=vec2(s*len/wide,t*1.35); gl_Position=vec4(clip(world),0,1); }`;
+const TWIG_F = COMMON + `in vec2 q; in vec2 world; in float len; out vec4 o; uniform vec2 uSun;
+void main(){ float bark=noise(vec2(q.x*2.2,q.y*3.5))*.6+noise(vec2(q.x*9.,q.y*11.))*.4;
+  float cap=length(vec2(min(q.x,0.)*1.7,q.y)); float edge=cap+(bark-.5)*.16, a=smoothstep(1.16,.62,edge);
+  float rim=smoothstep(.45,1.,edge)*exp(-length(world-uSun)*.8);
+  vec3 c=vec3(.012,.010,.007)*(.6+.9*bark)*(1.3-edge)+vec3(.9,.6,.28)*rim*.16; o=vec4(c*a,a); }`;
+
+const SILK_V = COMMON + WORLD + `layout(location=0) in vec3 ids; flat out float kind; flat out float danger; flat out float alive;
+out float across; out float along; out vec2 world; flat out vec2 dir; flat out float halfw; flat out float seed;
+void main(){ int i=int(ids.x+.5); vec4 t=texelFetch(uThreads,ivec2(i,0),0); kind=t.z; danger=t.x; alive=1.-t.y; seed=ids.x;
+  vec2 a=node(int(ids.y+.5)), b=node(int(ids.z+.5)); vec2 d=b-a; float L=max(length(d),1e-5); dir=d/L; vec2 n=vec2(-dir.y,dir.x);
+  float s=float(gl_VertexID%2),e=float(gl_VertexID/2)*2.-1.; float px=2./(uPixels.y*uView.y);
+  float unit=uPixels.y/1100.; halfw=(kind<.5?1.25:kind<1.5?.85:.62)*unit; float w=halfw+1.2;
+  world=mix(a,b,s)+n*e*w*px; across=e*w; along=s*L; gl_Position=alive<.5?vec4(2,2,2,1):vec4(clip(world),0,1); }`;
+const SILK_F = COMMON + `flat in float kind; flat in float danger; flat in float alive; in float across; in float along; in vec2 world;
+flat in vec2 dir; flat in float halfw; flat in float seed; out vec4 o; uniform vec2 uSun;
+void main(){ float w=max(halfw,.5); float cover=smoothstep(w+.7,w-.7,abs(across))*min(halfw/.5,1.);
+  vec2 toSun=uSun-world; float d=length(toSun); vec2 l=toSun/max(d,1e-4);
+  // A thin fibre shines where it runs across the line to the light.
+  float c=dot(dir,l), side=sqrt(max(1.-c*c,0.)); float glint=pow(side,28.)*1.5+pow(side,5.)*.30;
+  float fall=.35+1.5*exp(-d*.75);
+  float grain=.72+.56*noise(vec2(along*85.+seed*13.,seed));
+  vec3 tint=mix(vec3(.72,.82,.80),vec3(1.,.86,.62),clamp(fall-.35,0.,1.));
+  vec3 rainbow=.5+.5*cos(6.283*(vec3(0,.33,.67)+c*1.6+d*1.3)); tint=mix(tint,tint*(.55+.9*rainbow),.28*side);
+  float base=kind<.5?.20:kind<1.5?.14:.09;
+  vec3 col=tint*(base+glint*fall*(kind<.5?1.:kind<1.5?.95:.8))*grain*(1.+danger*.8);
+  // Readability first: threads near breaking turn clearly orange.
+  col=mix(col,vec3(1.9,.52,.12),smoothstep(.55,.95,danger));
+  o=vec4(col*cover,cover*.55); }`;
+
+const DEW_V = COMMON + WORLD + `layout(location=0) in vec4 drop; layout(location=1) in float size; out vec2 q; flat out vec2 center; flat out vec2 sunDir; flat out float near; flat out float rnd; flat out float px;
+void main(){ int i=int(drop.x+.5); vec4 t=texelFetch(uThreads,ivec2(i,0),0); vec2 w=mix(node(int(drop.y+.5)),node(int(drop.z+.5)),drop.w); w.y+=size*.35;
+  q=vec2(gl_VertexID%2,gl_VertexID/2)*2.-1.; float one=2./(uPixels.y*uView.y); px=size/one; float r=size+one; vec2 p=w+vec2(q.x,-q.y)*r; q*=r/size;
+  vec2 c=clip(w); center=c*.5+.5; vec2 s=uSun-w; near=exp(-length(s)*.7); sunDir=normalize(vec2(s.x,-s.y)); rnd=fract(drop.w*91.7+drop.x*.37);
+  gl_Position=t.y>.5?vec4(2,2,2,1):vec4(clip(p),0,1); }`;
+const DEW_F = COMMON + `in vec2 q; flat in vec2 center; flat in vec2 sunDir; flat in float near; flat in float rnd; flat in float px; out vec4 o; uniform sampler2D uBack; uniform vec2 uShift;
+void main(){ float r=length(q); float a=smoothstep(1.+.8/px,1.-.8/px,r); if(a<=0.) discard; float z=sqrt(max(1.-r*r,0.));
+  // A water bead shows the scene behind it upside down.
+  vec2 uv=center-q*(.16+.10*(1.-z))+uShift; vec3 back=texture(uBack,clamp(uv,.02,.98)).rgb;
+  vec3 col=back*1.7*mix(1.,.22,smoothstep(.55,1.,r));
+  float spot=smoothstep(.34,.0,length(q-sunDir*.52)); col+=vec3(1.,.95,.84)*spot*spot*(1.2+7.*near);
+  float inner=smoothstep(.75,.1,length(q+sunDir*.50)); col+=vec3(1.,.80,.48)*inner*inner*(.12+1.0*near);
+  float edge=smoothstep(.72,.96,r)*max(dot(normalize(q+1e-4),sunDir),0.); col+=vec3(.9,.92,.8)*edge*(.15+.6*near);
+  o=vec4(col*a,a); }`;
+
+const DOWN = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform vec2 uStep; uniform float uCut;
+void main(){ vec3 c=vec3(0); for(int y=0;y<2;y++)for(int x=0;x<2;x++) c+=texture(uTex,uv+(vec2(x,y)*2.-1.)*uStep).rgb; c*=.25;
+  float m=max(c.r,max(c.g,c.b)); c*=uCut>0.?max(m-uCut,0.)/max(m,1e-4):1.; o=vec4(min(c,vec3(20)),1); }`;
+const UP = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform vec2 uStep;
+void main(){ vec3 c=texture(uTex,uv).rgb*4.; for(int i=0;i<4;i++){ vec2 d=vec2(i%2,i/2)*2.-1.; c+=texture(uTex,uv+d*uStep).rgb*2.; c+=texture(uTex,uv+(i<2?vec2(d.x,0):vec2(0,d.x))*uStep*1.4).rgb; } o=vec4(c/16.,1); }`;
+const FINISH = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform sampler2D uGlow; uniform float uBloom; uniform float uTime; uniform vec2 uPixels;
+void main(){ vec2 c=uv-.5; float r=length(c*vec2(uPixels.x/uPixels.y,1.)); vec2 px=1./uPixels; vec3 col=texture(uTex,uv).rgb;
+  // Focus falls away gently toward the edges, like a wide-open macro lens.
+  float soft=smoothstep(.42,.95,r)*2.6; vec3 blur=vec3(0); for(int i=0;i<8;i++){ float a=float(i)*.7854; blur+=texture(uTex,uv+vec2(cos(a),sin(a))*px*soft).rgb; } col=mix(col,blur/8.,smoothstep(.42,.7,r));
+  col+=texture(uGlow,uv).rgb*uBloom; col*=1.-.62*smoothstep(.35,1.05,r); col*=1.25;
+  col=(col*(2.51*col+.03))/(col*(2.43*col+.59)+.14); col=pow(clamp(col,0.,1.),vec3(1./2.2));
+  float g=hash(gl_FragCoord.xy*.731+uTime)-.5; col+=g*.032*(1.-.5*col.g); o=vec4(col,1); }`;
+
+async function main() {
+  const canvas = $("view"), gl = canvas.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "high-performance" });
+  if (!gl) throw new Error("this browser does not support WebGL2");
+  if (!gl.getExtension("EXT_color_buffer_float") && !gl.getExtension("EXT_color_buffer_half_float")) throw new Error("this graphics chip cannot draw high-range color");
+  const web = await loadCore();
+
+  const program = (vs, fs) => {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+    return { p, u };
+  };
+  const P = { back: program(FULL, BACKGROUND), copy: program(FULL, COPY), twig: program(TWIG_V, TWIG_F), silk: program(SILK_V, SILK_F),
+    dew: program(DEW_V, DEW_F), down: program(FULL, DOWN), up: program(FULL, UP), finish: program(FULL, FINISH) };
+
+  const texture = (w, h, format, filter) => {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return t;
+  };
+  const target = (w, h) => {
+    const t = texture(w, h, gl.RGBA16F, gl.LINEAR), f = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("could not create a drawing surface");
+    return { t, f, w, h };
+  };
+  const drop = x => { gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); };
+  const bind = (unit, t, loc) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(loc, unit); };
+
+  const nodeTex = texture(web.maxNodes, 1, gl.RGBA32F, gl.NEAREST), threadTex = texture(web.maxThreads, 1, gl.RGBA32F, gl.NEAREST);
+  const nodeData = new Float32Array(web.maxNodes * 4), threadData = new Float32Array(web.maxThreads * 4);
+  const empty = gl.createVertexArray();
+  const instanced = sizes => {
+    const vao = gl.createVertexArray(), buf = gl.createBuffer(), stride = sizes.reduce((a, b) => a + b) * 4;
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); let at = 0;
+    sizes.forEach((n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, stride, at); gl.vertexAttribDivisor(i, 1); at += n * 4; });
+    return { vao, count: 0, set(list) { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.STATIC_DRAW); this.count = list.length * 4 / stride; } };
+  };
+  const twigs = instanced([4, 1]), silk = instanced([3]), dew = instanced([4, 1]);
+
+  function build(seed) {
+    if (!web.spin({ seed })) throw new Error("the core refused to spin the web");
+    web.step(600);
+    const lines = [], drops = [], wood = [];
+    // Visual randomness only, unrelated to the core's seed.
+    let r = seed * 7919 % 2147483647 || 1; const rnd = () => (r = r * 48271 % 2147483647) / 2147483647;
+    for (let i = 0; i < web.threadCount; i++) {
+      const a = web.a(i), b = web.b(i), kind = web.kind(i); lines.push(i, a, b);
+      const L = Math.hypot(web.x(b) - web.x(a), web.y(b) - web.y(a)), gap = kind === SPIRAL ? 0.021 : kind === FRAME ? 0.09 : 0.075;
+      for (let s = rnd() * gap; s < L; s += gap * (0.55 + 0.9 * rnd())) {
+        const big = rnd(); drops.push(i, a, b, s / L, (kind === SPIRAL ? 0.0042 : 0.0032) + 0.0085 * big ** 5);
+      }
+    }
+    for (let i = 0; i < web.nodeCount; i++) if (web.pinned(i)) {
+      const x = web.x(i), y = web.y(i), turn = Math.atan2(y, x) + (rnd() - 0.5) * 1.3, long = 1.6 + rnd();
+      wood.push(x, y, x + Math.cos(turn) * long, y + Math.sin(turn) * long, 0.03 + 0.03 * rnd());
+    }
+    silk.set(lines); dew.set(drops); twigs.set(wood);
+  }
+
+  let scene, back, glow = [], view = [1, 1, 0], sun = [0, 0];
+  function resize() {
+    const dpr = Number(new URLSearchParams(location.search).get("density")) || Math.min(devicePixelRatio || 1, 2), w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (scene?.w === w && scene?.h === h) return;
+    if (scene) [scene, back, ...glow].forEach(drop);
+    canvas.width = w; canvas.height = h; const aspect = w / h;
+    scene = target(w, h); back = target(Math.ceil(w / 3), Math.ceil(h / 3)); glow = [];
+    for (let k = 1, gw = w, gh = h; k <= 6; k++) { gw = Math.max(1, gw >> 1); gh = Math.max(1, gh >> 1); glow.push(target(gw, gh)); }
+    const half = Math.max(1.42, 1.42 / aspect);
+    view = [1 / (half * aspect), 1 / half, 0.06];
+    sun = [0.34 * Math.min(aspect, 1.5) * 2 * half, -0.36 * 2 * half - 0.06];
+    // The background never changes, so it is drawn once per window size.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, back.f); gl.viewport(0, 0, back.w, back.h); gl.disable(gl.BLEND);
+    gl.useProgram(P.back.p); gl.uniform1f(P.back.u.uAspect, aspect); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  let sway = [0, 0];
+  function upload() {
+    for (let i = 0; i < web.nodeCount; i++) { nodeData[i * 4] = web.x(i); nodeData[i * 4 + 1] = web.y(i); }
+    for (let i = 0; i < web.threadCount; i++) { threadData[i * 4] = web.danger(i); threadData[i * 4 + 1] = web.broken(i) ? 1 : 0; threadData[i * 4 + 2] = web.kind(i); }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, nodeTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, web.maxNodes, 1, gl.RGBA, gl.FLOAT, nodeData);
+    gl.bindTexture(gl.TEXTURE_2D, threadTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, web.maxThreads, 1, gl.RGBA, gl.FLOAT, threadData);
+  }
+  const full = () => { gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
+  function world(q, set, on = true) {
+    if (!on) return;
+    gl.useProgram(q.p); gl.uniform3fv(q.u.uView, view); gl.uniform2f(q.u.uPixels, scene.w, scene.h); gl.uniform2fv(q.u.uSun, sun);
+    bind(0, nodeTex, q.u.uNodes); bind(1, threadTex, q.u.uThreads);
+    if (q.u.uBack) { bind(2, back.t, q.u.uBack); gl.uniform2fv(q.u.uShift, sway); }
+    gl.bindVertexArray(set.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, set.count);
+  }
+  function draw(time) {
+    resize(); upload();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, scene.w, scene.h); gl.disable(gl.BLEND);
+    gl.useProgram(P.copy.p); bind(0, back.t, P.copy.u.uTex); gl.uniform2fv(P.copy.u.uShift, sway); full();
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    world(P.twig, twigs); world(P.silk, silk); world(P.dew, dew, $("dew").checked);
+    gl.disable(gl.BLEND);
+    const bloom = $("bloom").checked;
+    if (bloom) {
+      let from = scene; gl.useProgram(P.down.p);
+      glow.forEach((g, k) => { gl.bindFramebuffer(gl.FRAMEBUFFER, g.f); gl.viewport(0, 0, g.w, g.h); bind(0, from.t, P.down.u.uTex);
+        gl.uniform2f(P.down.u.uStep, 0.5 / from.w, 0.5 / from.h); gl.uniform1f(P.down.u.uCut, k ? 0 : 0.75); full(); from = g; });
+      gl.useProgram(P.up.p); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+      for (let k = glow.length - 1; k > 0; k--) { const g = glow[k - 1]; gl.bindFramebuffer(gl.FRAMEBUFFER, g.f); gl.viewport(0, 0, g.w, g.h);
+        bind(0, glow[k].t, P.up.u.uTex); gl.uniform2f(P.up.u.uStep, 1 / glow[k].w, 1 / glow[k].h); full(); }
+      gl.disable(gl.BLEND);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, scene.w, scene.h); gl.useProgram(P.finish.p);
+    bind(0, scene.t, P.finish.u.uTex); bind(1, glow[0].t, P.finish.u.uGlow); gl.uniform1f(P.finish.u.uBloom, bloom ? 0.32 : 0);
+    gl.uniform1f(P.finish.u.uTime, time % 97); gl.uniform2f(P.finish.u.uPixels, scene.w, scene.h); full();
+  }
+
+  const at = e => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width * 2 - 1) / view[0], ((e.clientY - r.top) / r.height * 2 - 1) / view[1] - view[2]]; };
+  function pluck(x, y) {
+    let hits = 0;
+    for (let i = 0; i < web.nodeCount; i++) { const d = Math.hypot(web.x(i) - x, web.y(i) - y); if (d < 0.4 && web.nudge(i, 0.8 * (1 - d / 0.4), 4 * (1 - d / 0.4))) hits++; }
+    return hits;
+  }
+  canvas.onpointerdown = e => pluck(...at(e));
+  canvas.onpointermove = e => { sway = [(e.clientX / innerWidth - 0.5) * -0.02, (e.clientY / innerHeight - 0.5) * 0.02]; };
+  $("random").onclick = () => { ticks = ticker(); build(crypto.getRandomValues(new Uint32Array(1))[0]); };
+
+  let ticks = ticker(), count = 0, since;
+  build(7);
+  function frame(now) {
+    const n = ticks(now); if (n) web.step(n);
+    draw(now / 1000);
+    since ??= now; count++;
+    if (now - since > 1000) { $("fps").value = `${Math.round(count * 1000 / (now - since))} frames per second`; count = 0; since = now; }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Times whole frames, including waiting for the graphics chip to finish.
+  window.look = { web, pluck, build, bench(frames = 60) {
+    const pixel = new Uint8Array(4), times = [];
+    for (let i = 0; i < frames; i++) { const t = performance.now(); web.step(2); draw(i); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); times.push(performance.now() - t); }
+    times.sort((a, b) => a - b);
+    return { size: `${scene.w}x${scene.h}`, median: +times[frames >> 1].toFixed(2), slowest: +times[frames - 1].toFixed(2), drops: dew.count, threads: silk.count, glError: gl.getError() };
+  } };
+}
+main().catch(e => { $("error").textContent = `Could not start: ${e.message}`; });
+</script>
+</html>

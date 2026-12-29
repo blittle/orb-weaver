@@ -1,0 +1,268 @@
+namespace orbweaver
+
+// The expected hash comes from tools/web_reference.mjs, a separate JavaScript version.
+test "web scenario matches the reference bit for bit" {
+    assert web_scenario_hash() == 16607731594265168960
+}
+
+fn near(a: f64, b: f64, gap: f64) -> bool { a - b < gap && b - a < gap }
+
+fn draw_silk(mut t: std.Tape) -> Silk {
+    Silk { stiffness: between(mut t, 0.25, 4.0), limit: between(mut t, 0.5, 4.0) }
+}
+
+/// Give every free node a random velocity up to `speed` on each axis.
+fn kick(mut w: Web, mut t: std.Tape, speed: f64) {
+    for i in 0..w.nodes.len() {
+        if w.nodes[i].pinned == 0 {
+            w.nodes[i].vx = between(mut t, -speed, speed)
+            w.nodes[i].vy = between(mut t, -speed, speed)
+        }
+    }
+}
+
+fn is_finite_web(w: Web) -> bool {
+    for i in 0..w.nodes.len() {
+        if !std.f64.is_finite(w.nodes[i].x) || !std.f64.is_finite(w.nodes[i].y) { return false }
+        if !std.f64.is_finite(w.nodes[i].vx) || !std.f64.is_finite(w.nodes[i].vy) { return false }
+    }
+    true
+}
+
+/// Motion, stretch, and height energy together.
+fn energy(w: Web) -> f64 {
+    let e: f64 = 0.0
+    for i in 0..w.nodes.len() {
+        let m = w.nodes[i].mass + w.nodes[i].load
+        let v2 = w.nodes[i].vx * w.nodes[i].vx + w.nodes[i].vy * w.nodes[i].vy
+        e += 0.5 * m * v2 - (w.nodes[i].weight + w.nodes[i].load) * GRAVITY * w.nodes[i].y
+    }
+    for i in 0..w.threads.len() {
+        if w.threads[i].broken == 0 {
+            let a = w.threads[i].a.to_u64()
+            let b = w.threads[i].b.to_u64()
+            let dx = w.nodes[b].x - w.nodes[a].x
+            let dy = w.nodes[b].y - w.nodes[a].y
+            let strain = std.f64.sqrt(dx * dx + dy * dy) / w.threads[i].rest - 1.0
+            if strain > 0.0 { e += 0.5 * w.threads[i].stiffness * strain * strain * w.threads[i].rest }
+        }
+    }
+    e
+}
+
+/// Upward pull of the four anchors on the threads tied to them.
+fn anchor_lift(w: Web) -> f64 {
+    let lift: f64 = 0.0
+    for i in 0..4 { lift += w.nodes[i].fy - GRAVITY * w.nodes[i].weight }
+    lift
+}
+
+test "the small web is well formed" {
+    let w = Web.small(Silk {})
+    assert std.mem.size_of<Node>() == 80 && std.mem.size_of<Thread>() == 88
+    let reached: [bool; 29] = [false; 29]
+    for i in 0..4 {
+        assert w.nodes[i].pinned == 1
+        reached[i] = true
+    }
+    // Spread out from the anchors along threads until nothing new is reached.
+    for _ in 0..SMALL_NODES {
+        for i in 0..w.threads.len() {
+            let a = w.threads[i].a.to_u64()
+            let b = w.threads[i].b.to_u64()
+            assert a < SMALL_NODES && b < SMALL_NODES && a != b
+            assert w.threads[i].rest > 0.0 && w.threads[i].broken == 0
+            if reached[a] || reached[b] {
+                reached[a] = true
+                reached[b] = true
+            }
+        }
+    }
+    for i in 0..SMALL_NODES { assert reached[i] }
+}
+
+test "it sags under its own weight and settles" {
+    let w = Web.small(Silk {})
+    w.run(7200)
+    let hub = SMALL_HUB.to_u64()
+    assert w.broken() == 0
+    assert w.nodes[hub].y > 0.01 && w.nodes[hub].y < 0.1
+    assert near(w.nodes[hub].x, 0.0, 0.000001)
+    assert near(w.nodes[hub].vy, 0.0, 0.0001)
+}
+
+test "it holds a load, and the anchors carry the whole weight" {
+    let w = Web.small(Silk {})
+    w.run(600)
+    let empty = w.nodes[28].y
+    assert set_load(mut w.nodes, SMALL_HUB, 1.0)
+    w.run(12000)
+    assert w.broken() == 0
+    assert w.nodes[28].y > empty + 0.05
+    let weight: f64 = 0.0
+    for i in 4..SMALL_NODES { weight += GRAVITY * (w.nodes[i].weight + w.nodes[i].load) }
+    assert near(anchor_lift(w), weight, 0.0001)
+}
+
+test "a heavier load sags further" {
+    let last: f64 = -1.0
+    let loads: [f64; 4] = [0.0, 0.25, 0.5, 1.0]
+    for i in 0..4 {
+        let w = Web.small(Silk {})
+        assert set_load(mut w.nodes, SMALL_HUB, loads[i])
+        w.run(4800)
+        assert w.broken() == 0
+        assert w.nodes[28].y > last
+        last = w.nodes[28].y
+    }
+}
+
+test "it snaps when overloaded and stays snapped after unloading" {
+    let w = Web.small(Silk {})
+    w.run(600)
+    assert w.broken() == 0
+    assert set_load(mut w.nodes, SMALL_HUB, 8.0)
+    w.run(240)
+    let snapped = w.broken()
+    assert snapped > 0
+    assert w.nodes[28].y > 1.5
+    assert set_load(mut w.nodes, SMALL_HUB, 0.0)
+    w.run(600)
+    assert w.broken() >= snapped
+}
+
+test "a sudden load snaps a web that holds the same load added gradually" {
+    let gradual = Web.small(Silk {})
+    let sudden = Web.small(Silk {})
+    gradual.run(1200)
+    sudden.run(1200)
+    for i in 1..=8 {
+        assert set_load(mut gradual.nodes, SMALL_HUB, 0.25 * i.to_f64())
+        gradual.run(600)
+    }
+    assert set_load(mut sudden.nodes, SMALL_HUB, 2.0)
+    sudden.run(600)
+    assert gradual.broken() == 0
+    assert sudden.broken() > 0
+}
+
+test "stronger silk holds what normal silk drops" {
+    let normal = Web.small(Silk {})
+    let strong = Web.small(Silk { stiffness: 2.0, limit: 2.0 })
+    assert set_load(mut normal.nodes, SMALL_HUB, 4.0)
+    assert set_load(mut strong.nodes, SMALL_HUB, 4.0)
+    normal.run(2400)
+    strong.run(2400)
+    assert normal.broken() > 0
+    assert strong.broken() == 0
+}
+
+/// Two free nodes 1 apart, joined by one thread of the given rest length.
+fn pair(rest: f64, broken: u32) -> Web {
+    let nodes: Vec<Node> = [Node.at(0.0, 0.0, 0), Node.at(1.0, 0.0, 0)]
+    let made = Thread.between(nodes, 0, 1, RADIAL, Silk {})
+    made.rest = rest
+    made.goal = rest
+    made.broken = broken
+    let threads: Vec<Thread> = []
+    threads.push(move made)
+    Web { nodes, threads }
+}
+
+test "a thread pulls when stretched, and does nothing when slack or broken" {
+    let taut = pair(0.9, 0)
+    let slack = pair(1.5, 0)
+    let cut = pair(0.9, 1)
+    taut.run(5)
+    slack.run(120)
+    cut.run(120)
+    assert taut.nodes[1].x - taut.nodes[0].x < 1.0
+    assert slack.nodes[0].x == 0.0 && slack.nodes[1].x == 1.0
+    assert cut.nodes[0].x == 0.0 && cut.nodes[1].x == 1.0
+    assert slack.nodes[0].y == cut.nodes[0].y
+}
+
+@tag("slow")
+test "no thread pushes, and broken threads never recover" (seed: u64, mut t: std.Tape) {
+    let w = Web.small(draw_silk(mut t))
+    kick(mut w, mut t, 10.0)
+    assert set_load(mut w.nodes, 4 + t.pick(25).to_u32(), between(mut t, 0.0, 10.0))
+    let was: [u32; 52] = [0; 52]
+    for tick in 0..600 {
+        if tick == 300 {
+            for i in 4..29 { assert set_load(mut w.nodes, i.to_u32(), 0.0) }
+        }
+        w.tick()
+        for i in 0..w.threads.len() {
+            assert w.threads[i].tension >= 0.0
+            assert w.threads[i].broken >= was[i]
+            if w.threads[i].broken == 1 { assert w.threads[i].tension == 0.0 }
+            was[i] = w.threads[i].broken
+        }
+    }
+}
+
+@tag("slow")
+test "everything stays finite across the allowed settings" (seed: u64, mut t: std.Tape) {
+    let w = Web.small(draw_silk(mut t))
+    kick(mut w, mut t, 20.0)
+    for _ in 0..4 {
+        assert set_load(mut w.nodes, 4 + t.pick(25).to_u32(), between(mut t, 0.0, MAX_LOAD))
+        w.run(150)
+        assert is_finite_web(w)
+    }
+}
+
+test "the softest and stiffest settings settle" {
+    let ends: [f64; 2] = [0.25, 4.0]
+    for i in 0..2 {
+        let w = Web.small(Silk { stiffness: ends[i], limit: 4.0 })
+        w.run(7200)
+        assert w.broken() == 0
+        for n in 0..SMALL_NODES {
+            assert near(w.nodes[n].vx, 0.0, 0.001) && near(w.nodes[n].vy, 0.0, 0.001)
+        }
+    }
+}
+
+@tag("slow")
+test "energy trends down with no input" (seed: u64, mut t: std.Tape) {
+    let w = Web.small(draw_silk(mut t))
+    kick(mut w, mut t, 3.0)
+    let lowest = energy(w)
+    for _ in 0..600 {
+        w.tick()
+        let now = energy(w)
+        assert now <= lowest + 0.02
+        lowest = std.f64.min(lowest, now)
+    }
+}
+
+@tag("slow")
+test "the same inputs give the same state" (seed: u64, mut t: std.Tape) {
+    let stiffness = between(mut t, 0.25, 4.0)
+    let limit = between(mut t, 0.5, 4.0)
+    let load = between(mut t, 0.0, 10.0)
+    let a = Web.small(Silk { stiffness, limit })
+    let b = Web.small(Silk { stiffness, limit })
+    assert set_load(mut a.nodes, SMALL_HUB, load)
+    assert set_load(mut b.nodes, SMALL_HUB, load)
+    assert web_step(mut a.nodes, mut a.threads, 200) == 200
+    for _ in 0..20 { assert web_step(mut b.nodes, mut b.threads, 10) == 10 }
+    assert hash_web(a.nodes, a.threads, HASH_START) == hash_web(b.nodes, b.threads, HASH_START)
+}
+
+test "bad input is refused and changes nothing" {
+    let w = Web.small(Silk {})
+    let before = hash_web(w.nodes, w.threads, HASH_START)
+    assert !set_load(mut w.nodes, 29, 1.0)
+    assert !set_load(mut w.nodes, 0, 1.0)
+    assert !set_load(mut w.nodes, SMALL_HUB, -1.0)
+    assert !set_load(mut w.nodes, SMALL_HUB, 100.5)
+    assert !set_load(mut w.nodes, SMALL_HUB, std.f64.NAN)
+    assert w.nodes[28].load == 0.0
+    assert !web_build(mut w.nodes, mut w.threads, 0.1, 1.0)
+    assert !web_build(mut w.nodes, mut w.threads, 1.0, std.f64.NAN)
+    assert hash_web(w.nodes, w.threads, HASH_START) == before
+    assert web_step(mut w.nodes, mut w.threads, std.u32.MAX) == MAX_TICKS_PER_CALL
+}

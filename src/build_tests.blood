@@ -1,0 +1,221 @@
+namespace orbweaver
+
+/// Two settled webs and their blueprint.
+struct Yard { plan: Blueprint, web: Web, prey: Vec<Prey> }
+
+fn Yard.new(seed: u32) -> Yard {
+    let plan = blueprint(seed)
+    let nodes: Vec<Node> = []
+    let threads: Vec<Thread> = []
+    for i in 0..plan.web.nodes.len() { nodes.push(plan.web.nodes[i].clone()) }
+    for i in 0..plan.web.threads.len() { threads.push(plan.web.threads[i].clone()) }
+    let y = Yard { plan, web: Web { nodes, threads }, prey: [] }
+    y.run(240)
+    y
+}
+
+fn Yard.run(mut y: Yard, ticks: u32) {
+    for _ in 0..ticks { simulate(mut y.web.nodes, mut y.web.threads, mut y.prey) }
+}
+
+/// Throw `count` insects at player 1's web, then clear up.
+fn Yard.batter(mut y: Yard, mut r: Rng, count: u32) {
+    for _ in 0..count {
+        y.prey.push(Prey.of(1 + r.pick(2), 0.0, r.range(-0.8, 0.6), r.range(6.0, 14.0), r.range(-3.0, 1.0)))
+        y.run(40)
+    }
+    y.run(200)
+    y.prey = []
+    clear_debris(mut y.web.nodes, mut y.web.threads, y.plan.web.nodes)
+}
+
+fn Yard.torn(y: Yard, owner: u32) -> u32 {
+    let n: u32 = 0
+    for i in 0..y.web.threads.len() {
+        if y.web.threads[i].owner == owner && y.web.threads[i].spun == 1 { n += y.web.threads[i].broken }
+    }
+    n
+}
+
+fn Yard.do_job(mut y: Yard, owner: u32, job: u32, sector: u32, silk: u32) -> u32 {
+    work(mut y.web.nodes, mut y.web.threads, y.plan, owner, job, sector, silk)
+}
+
+fn Yard.price(y: Yard, owner: u32, job: u32, sector: u32) -> u32 {
+    quote(y.web.threads, y.plan, owner, job, sector)
+}
+
+fn Yard.hash(y: Yard) -> u64 { hash_web(y.web.nodes, y.web.threads, HASH_START) }
+
+@tag("build")
+test "the two webs are exact mirror images and stay that way" (seed: u64) {
+    let y = Yard.new((seed + 1).to_u32())
+    let n = y.web.nodes.len() / 2
+    for i in 0..n {
+        assert y.web.nodes[i].x == -y.web.nodes[n + i].x
+        assert y.web.nodes[i].y == y.web.nodes[n + i].y
+    }
+    let m = y.web.threads.len() / 2
+    for i in 0..m {
+        assert y.plan.sector(i) == y.plan.sector(m + i)
+        assert y.web.threads[i].broken == y.web.threads[m + i].broken
+        assert y.web.threads[i].owner == 0 && y.web.threads[m + i].owner == 1
+    }
+    assert y.torn(0) == 0 && y.torn(1) == 0
+}
+
+@tag("build")
+test "debris is cleared and what remains hangs from an anchor" (seed: u64) {
+    let r = rng_for(seed)
+    let y = Yard.new(r.next())
+    y.batter(mut r, 5)
+    assert y.torn(1) > 0
+    let on = attached(y.web.nodes, y.web.threads)
+    for i in 0..y.web.threads.len() {
+        if y.web.threads[i].broken == 0 { assert on[y.web.threads[i].a.to_u64()] && on[y.web.threads[i].b.to_u64()] }
+    }
+    for i in 0..y.web.nodes.len() {
+        // Attached silk may keep swinging; loose pieces are put away at rest.
+        assert on[i] || (y.web.nodes[i].vx == 0.0 && y.web.nodes[i].vy == 0.0)
+        if !on[i] { assert y.web.nodes[i].x == y.plan.web.nodes[i].x }
+    }
+}
+
+@tag("build")
+test "enough silk repairs any damage, and the web holds afterward" (seed: u64) {
+    let r = rng_for(seed)
+    let y = Yard.new(r.next())
+    let anchors = support(y.web.nodes, y.web.threads, y.plan.hub_of(1))
+    y.batter(mut r, 6)
+    let torn = y.torn(1)
+    assert torn > 10
+    // A sector can depend on a neighbor, so go around twice.
+    for _ in 0..2 { for s in 0..SECTORS { let _ = y.do_job(1, REPAIR, s, 100000) } }
+    for s in 0..SECTORS { assert y.price(1, REPAIR, s) == 0 }
+    assert y.torn(1) == 0
+    assert support(y.web.nodes, y.web.threads, y.plan.hub_of(1)) == anchors
+    y.run(360)
+    assert is_finite_web(y.web)
+    // Settling back into shape may cost a few strands, never a patch. In 40 webs the most was 5.
+    assert y.torn(1) <= 8
+    // Mending those finishes the job.
+    for _ in 0..2 { for s in 0..SECTORS { let _ = y.do_job(1, REPAIR, s, 100000) } }
+    y.run(360)
+    assert y.torn(1) <= 1
+}
+
+@tag("build")
+test "even a web with nothing left can be rebuilt from its anchors" {
+    let y = Yard.new(9)
+    for i in 0..y.web.threads.len() { snap(mut y.web.threads[i]) }
+    clear_debris(mut y.web.nodes, mut y.web.threads, y.plan.web.nodes)
+    assert support(y.web.nodes, y.web.threads, y.plan.hub_of(0)) == 0
+    for _ in 0..3 { for s in 0..SECTORS { let _ = y.do_job(0, REPAIR, s, 100000) } }
+    assert y.torn(0) == 0
+    y.run(240)
+    assert y.torn(0) == 0
+}
+
+@tag("build")
+test "a repair touches only its own web, sector, and budget" (seed: u64) {
+    let r = rng_for(seed)
+    let y = Yard.new(r.next())
+    y.batter(mut r, 6)
+    for _ in 0..12 {
+        let sector = r.pick(SECTORS)
+        let job = r.pick(3)
+        let silk = r.pick(40)
+        let price = y.price(1, job, sector)
+        let was: Vec<u32> = []
+        let level: Vec<u32> = []
+        for i in 0..y.web.threads.len() {
+            was.push(y.web.threads[i].broken)
+            level.push(y.web.threads[i].level)
+        }
+        let spent = y.do_job(1, job, sector, silk)
+        assert spent <= silk && spent <= price
+        let paid: u32 = 0
+        for i in 0..y.web.threads.len() {
+            let changed = was[i] != y.web.threads[i].broken || level[i] < y.web.threads[i].level
+            if changed {
+                assert y.web.threads[i].owner == 1 && y.plan.sector(i) == sector
+                paid += job_cost(y.plan.web.threads[i], job)
+            }
+        }
+        assert paid == spent
+        // Everything standing is attached to an anchor, so nothing hangs from a missing node.
+        let on = attached(y.web.nodes, y.web.threads)
+        for i in 0..y.web.threads.len() {
+            if y.web.threads[i].broken == 0 { assert on[y.web.threads[i].a.to_u64()] }
+        }
+        assert y.price(1, job, sector) + spent == price || job == REINFORCE
+    }
+}
+
+@tag("build")
+test "thickening adds the planned turns and the web still holds" {
+    let y = Yard.new(4)
+    let before: u32 = 0
+    for i in 0..y.web.threads.len() { before += 1 - y.web.threads[i].broken }
+    for s in 0..SECTORS {
+        let price = y.price(0, THICKEN, s)
+        assert price > 0
+        assert y.do_job(0, THICKEN, s, 100000) == price
+        assert y.do_job(0, THICKEN, s, 100000) == 0
+    }
+    let after: u32 = 0
+    for i in 0..y.web.threads.len() { after += 1 - y.web.threads[i].broken }
+    assert after > before + 40
+    y.run(360)
+    assert y.torn(0) == 0
+}
+
+@tag("build")
+test "reinforcing raises the breaking limit twice at most" {
+    let y = Yard.new(4)
+    let first = y.price(0, REINFORCE, 2)
+    assert first > 0
+    assert y.do_job(0, REINFORCE, 2, 100000) == first
+    assert y.do_job(0, REINFORCE, 2, 100000) == first
+    assert y.do_job(0, REINFORCE, 2, 100000) == 0
+    for i in 0..y.web.threads.len() {
+        let t = y.web.threads[i].clone()
+        if t.level == 2 { assert near(t.limit, y.plan.web.threads[i].limit * 1.6, 0.000001) }
+    }
+}
+
+@tag("build")
+test "no silk or nothing broken means no change" {
+    let y = Yard.new(4)
+    let before = y.hash()
+    assert y.do_job(0, REPAIR, 0, 1000) == 0
+    assert y.do_job(0, THICKEN, 0, 0) == 0
+    assert y.do_job(0, REINFORCE, 0, 0) == 0
+    assert y.hash() == before
+}
+
+@tag("build")
+test "mending a torn web is smooth, holds, and ends at the planned lengths" (seed: u64) {
+    let r = rng_for(seed)
+    let y = Yard.new(r.next())
+    for _ in 0..3 {
+        y.prey.push(Prey.of(1 + r.pick(2), 0.0, r.range(-0.8, 0.6), r.range(6.0, 14.0), r.range(-3.0, 1.0)))
+        y.run(40)
+    }
+    y.prey = []
+    let was: Vec<bool> = []
+    for i in 0..y.web.threads.len() { was.push(y.web.threads[i].broken == 1) }
+    // Mend in the middle of the fall, as a live turn allows.
+    for _ in 0..3 { for s in 0..SECTORS { let _ = y.do_job(1, REPAIR, s, 100000) } }
+    let laid: u32 = 0
+    for i in 0..was.len() { if was[i] && y.web.threads[i].broken == 0 { laid += 1 } }
+    y.run(600)
+    assert is_finite_web(y.web)
+    let lost: u32 = 0
+    for i in 0..was.len() {
+        let t = y.web.threads[i].clone()
+        if t.broken == 0 { assert t.rest <= t.goal * (MOST_OUT + 0.01) }
+        if t.owner == 1 && t.spun == 1 && was[i] { lost += t.broken }
+    }
+    assert laid > 0 && lost <= 8
+}

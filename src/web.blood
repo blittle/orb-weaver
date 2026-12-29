@@ -1,0 +1,220 @@
+namespace orbweaver
+
+// Units are arbitrary: a web is about 2 wide, and y points down the screen.
+pub const GRAVITY: f64 = 10.0
+/// Air resistance per unit of mass.
+pub const DRAG: f64 = 0.6
+/// Physics steps inside each tick. With 8, the stiffest silk gained energy; 16 fixes it.
+pub const SUBSTEPS: u32 = 16
+
+pub const FRAME: u32 = 0
+pub const RADIAL: u32 = 1
+pub const SPIRAL: u32 = 2
+// Only in the single-player day.
+/// The wide spiral a spider lays first and removes again.
+pub const TEMP: u32 = 3
+/// From the hub to the leaf where she hides.
+pub const SIGNAL: u32 = 4
+/// Not silk: a stretch of branch she can walk on.
+pub const TWIG: u32 = 5
+
+// Memory layout shared with the page. This is the one place it is defined.
+// The page owns one array of Node and one array of Thread.
+
+/// 80 bytes: nine f64 values, then two u32 values.
+@repr(C)
+pub struct Node {
+    x: f64 // byte 0
+    y: f64 // 8
+    vx: f64 // 16
+    vy: f64 // 24
+    fx: f64 // 32, scratch
+    fy: f64 // 40, scratch
+    mass: f64 // 48
+    load: f64 // 56, extra mass hanging here
+    weight: f64 // 64, how heavy the silk itself is; below `mass` for generated webs
+    pinned: u32 // 72, 1 for an anchor
+    owner: u32 // 76
+}
+
+/// 88 bytes: six u32 values, six f64 values, two u32 values, then one f64 value.
+@repr(C)
+pub struct Thread {
+    a: u32 // byte 0, node index
+    b: u32 // 4, node index
+    kind: u32 // 8, FRAME, RADIAL, or SPIRAL
+    broken: u32 // 12, 1 once snapped
+    owner: u32 // 16
+    strand: u32 // 20, order in which the spider laid it
+    rest: f64 // 24
+    stiffness: f64 // 32, tension per unit of strain
+    damping: f64 // 40
+    limit: f64 // 48, strain at which it snaps
+    strain: f64 // 56, stretch divided by rest length
+    tension: f64 // 64, never negative
+    level: u32 // 72, times reinforced
+    spun: u32 // 76, 0 for a planned thread that nobody has paid for yet
+    goal: f64 // 80, planned length; a longer thread is reeled in to it
+}
+
+/// Owner of a web that belongs to no player, so prey from either side can hit it.
+pub const NOBODY: u32 = 4294967295
+
+/// Multipliers for the silk. Stiffness may be 0.25 to 4. The breaking limit may be
+/// 0.5 to 4, because below that a web tears itself apart before anything touches it.
+@derive(Copy)
+pub struct Silk {
+    stiffness: f64 = 1.0
+    limit: f64 = 1.0
+}
+
+pub fn Silk.is_allowed(s: Silk) -> bool {
+    s.stiffness >= 0.25 && s.stiffness <= 4.0 && s.limit >= 0.5 && s.limit <= 4.0
+}
+
+pub fn Node.at(x: f64, y: f64, pinned: u32) -> Node {
+    Node { x, y, vx: 0.0, vy: 0.0, fx: 0.0, fy: 0.0, mass: 0.02, load: 0.0, weight: 0.02, pinned, owner: NOBODY }
+}
+
+/// Join two nodes. `slack` below 1 makes the thread start under tension.
+pub fn Thread.between(nodes: [Node], a: u32, b: u32, kind: u32, silk: Silk) -> Thread {
+    let dx = nodes[b.to_u64()].x - nodes[a.to_u64()].x
+    let dy = nodes[b.to_u64()].y - nodes[a.to_u64()].y
+    let stiffness: f64 = 60.0
+    let damping: f64 = 0.1
+    let limit: f64 = 0.3
+    let slack: f64 = 0.95
+    if kind == FRAME {
+        stiffness = 120.0
+        damping = 0.15
+        limit = 0.35
+    }
+    if kind == SPIRAL {
+        stiffness = 8.0
+        damping = 0.05
+        limit = 1.5
+        slack = 1.0
+    }
+    let rest = std.f64.sqrt(dx * dx + dy * dy) * slack
+    Thread {
+        a, b, kind, broken: 0, owner: NOBODY, strand: 0, rest
+        stiffness: stiffness * silk.stiffness
+        damping, limit: limit * silk.limit, strain: 0.0, tension: 0.0, level: 0, spun: 1, goal: rest
+    }
+}
+
+/// One physics step of `dt` seconds with semi-implicit Euler.
+pub fn substep(mut nodes: [Node], mut threads: [Thread], dt: f64) {
+    gather_forces(mut nodes, mut threads)
+    move_nodes(mut nodes, dt)
+}
+
+/// Share of the extra length a spider winds in each substep.
+const REEL: f64 = 0.001
+/// Past this share of what the thread can take, she pays line out instead of winding it in.
+const REEL_STRAIN: f64 = 0.2
+
+/// The most she can lengthen a thread in one substep, as a share of its length.
+const PAY_OUT: f64 = 0.004
+/// She never pays out past this many times the planned length, so a steady load cannot draw
+/// a thread out forever.
+pub const MOST_OUT: f64 = 1.3
+
+/// Wind a mended thread in toward its planned length, gently enough that nothing snaps.
+fn reel(mut t: Thread, len: f64) {
+    let most = 1.0 + t.limit * REEL_STRAIN
+    if len > t.rest * most {
+        // Only so fast: a slow swing is eased, but a hard hit still snaps new silk.
+        if t.rest < t.goal * MOST_OUT { t.rest = std.f64.min(len / most, t.rest * (1.0 + PAY_OUT)) }
+        return
+    }
+    t.rest = t.goal + (t.rest - t.goal) * (1.0 - REEL)
+    if t.rest - t.goal < 0.0005 { t.rest = t.goal }
+}
+
+/// Reset every node's force to weight and drag, add thread tension, and snap overstretched threads.
+pub fn gather_forces(mut nodes: [Node], mut threads: [Thread]) {
+    for i in 0..nodes.len() {
+        let m = nodes[i].mass + nodes[i].load
+        nodes[i].fx = -(DRAG * m * nodes[i].vx)
+        nodes[i].fy = GRAVITY * (nodes[i].weight + nodes[i].load) - DRAG * m * nodes[i].vy
+    }
+    for i in 0..threads.len() {
+        if threads[i].broken == 0 {
+            let a = threads[i].a.to_u64()
+            let b = threads[i].b.to_u64()
+            let dx = nodes[b].x - nodes[a].x
+            let dy = nodes[b].y - nodes[a].y
+            let len = std.f64.sqrt(dx * dx + dy * dy)
+            if threads[i].rest > threads[i].goal { reel(mut threads[i], len) }
+            let strain = (len - threads[i].rest) / threads[i].rest
+            threads[i].strain = strain
+            threads[i].tension = 0.0
+            if strain > threads[i].limit {
+                threads[i].broken = 1
+                threads[i].strain = 0.0
+            } else {
+                // A slack thread does nothing, so threads pull but never push.
+                if strain > 0.0 {
+                    let nx = dx / len
+                    let ny = dy / len
+                    let rate = (nodes[b].vx - nodes[a].vx) * nx + (nodes[b].vy - nodes[a].vy) * ny
+                    let pull = threads[i].stiffness * strain + threads[i].damping * rate
+                    if pull > 0.0 {
+                        threads[i].tension = pull
+                        nodes[a].fx = nodes[a].fx + pull * nx
+                        nodes[a].fy = nodes[a].fy + pull * ny
+                        nodes[b].fx = nodes[b].fx - pull * nx
+                        nodes[b].fy = nodes[b].fy - pull * ny
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn move_nodes(mut nodes: [Node], dt: f64) {
+    for i in 0..nodes.len() {
+        if nodes[i].pinned == 0 {
+            let k = dt / (nodes[i].mass + nodes[i].load)
+            nodes[i].vx = nodes[i].vx + nodes[i].fx * k
+            nodes[i].vy = nodes[i].vy + nodes[i].fy * k
+            nodes[i].x = nodes[i].x + nodes[i].vx * dt
+            nodes[i].y = nodes[i].y + nodes[i].vy * dt
+        }
+    }
+}
+
+pub fn tick_web(mut nodes: [Node], mut threads: [Thread]) {
+    let dt = DT / SUBSTEPS.to_f64()
+    for _ in 0..SUBSTEPS { substep(mut nodes, mut threads, dt) }
+}
+
+/// Heaviest load one node may carry.
+pub const MAX_LOAD: f64 = 100.0
+
+/// Hang a load on a node. Refuses unknown nodes, anchors, and loads outside 0 to MAX_LOAD.
+pub fn set_load(mut nodes: [Node], node: u32, load: f64) -> bool {
+    let i = node.to_u64()
+    if i >= nodes.len() { return false }
+    // Written so that NaN is refused too.
+    if !(load >= 0.0 && load <= MAX_LOAD) { return false }
+    if nodes[i].pinned == 1 { return false }
+    nodes[i].load = load
+    true
+}
+
+pub fn hash_web(nodes: [Node], threads: [Thread], start: u64) -> u64 {
+    let h = start
+    for i in 0..nodes.len() {
+        h = hash_f64(h, nodes[i].x)
+        h = hash_f64(h, nodes[i].y)
+        h = hash_f64(h, nodes[i].vx)
+        h = hash_f64(h, nodes[i].vy)
+    }
+    for i in 0..threads.len() {
+        h = hash_f64(h, threads[i].tension)
+        h = hash_f64(h, threads[i].broken.to_f64())
+    }
+    h
+}

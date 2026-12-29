@@ -1,0 +1,1050 @@
+namespace orbweaver
+
+// One day as an orb weaver. She builds before dawn, hunts and hides through the day, and
+// takes her web in at dusk. No clock and no outside randomness: the same start and the same
+// orders on the same ticks give the same day.
+
+pub const LIFE_VERSION: u32 = 1
+
+pub const BUILDING: u32 = 0
+pub const DAY: u32 = 1
+pub const DUSK: u32 = 2
+pub const NIGHT: u32 = 3
+
+/// How the day ended.
+pub const ALIVE: u32 = 0
+pub const STARVED: u32 = 1
+pub const TAKEN: u32 = 2
+/// Survived, but out in the open when it got dark.
+pub const CAUGHT_OUT: u32 = 3
+pub const POUNCED: u32 = 4
+pub const STUNG: u32 = 5
+
+pub const MORNING_TICKS: u32 = 7200
+pub const DAY_TICKS: u32 = 18000
+pub const DUSK_TICKS: u32 = 3600
+
+pub const FULL: f64 = 100.0
+pub const START_ENERGY: f64 = 60.0
+// What kind of orb weaver she is. `size` holds it, because the kind sets the size of her web.
+/// Spinybacked orbweaver: small web, hard spiny back.
+pub const SPINY: u32 = 0
+/// Cross orbweaver: the middle one.
+pub const CROSS: u32 = 1
+/// Yellow garden spider: large web with a zigzag of thick silk.
+pub const GARDEN: u32 = 2
+/// A big body burns more. A big spider also wraps faster, in wide bands of silk.
+pub const APPETITE: [f64; 3] = [0.85, 1.0, 1.15]
+pub const WRAP_PACE: [f64; 3] = [1.2, 1.0, 0.75]
+/// Chance in a hundred that a bird spits her out, and what that costs her.
+pub const SPINES: u32 = 50
+pub const PECKED: f64 = 12.0
+/// Eggs for the same energy. A spinyback's sac holds a few hundred at most, a garden spider's a thousand or more.
+pub const CLUTCH: [f64; 3] = [0.6, 1.0, 2.4]
+/// How fast a mud dauber makes her out. Banded garden spiders with a zigzag survive more attacks.
+pub const ZIGZAG: [f64; 3] = [1.0, 1.0, 0.65]
+/// How well shaking blurs her for a bird. Garden spiders shake hard.
+pub const BLUR: [f64; 3] = [0.6, 0.6, 0.4]
+pub const BUILD_COST: [f64; 3] = [15.0, 25.0, 38.0]
+/// Energy she uses in a second just by living, by walking, and by working.
+pub const LIVING: f64 = 0.26
+pub const WALKING: f64 = 0.10
+pub const WORKING: f64 = 0.10
+pub const SHAKING: f64 = 0.7
+pub const STING: f64 = 25.0
+pub const COLD_NIGHT: f64 = 15.0
+/// Share of the silk's cost she gets back by eating it.
+pub const RECYCLED: f64 = 0.33
+
+// By place: an open gap, the edge of a hedge, and deep bramble.
+/// Days get harder. From this one on every hunter comes, and then each day presses a little more.
+pub const FULL_DAY: u32 = 5
+/// By day, up to FULL_DAY: how quickly birds notice her, and how long they stay away.
+pub const BIRD_EYE: [f64; 5] = [0.6, 0.75, 0.9, 1.0, 1.0]
+pub const BIRD_REST: [f64; 5] = [1.3, 1.15, 1.0, 1.0, 1.0]
+/// By day: most visits from the mud dauber.
+pub const DAUBER_VISITS: [u32; 5] = [0, 0, 1, 2, 3]
+/// The most of her energy she spends on a new web. Short of it, she spins the same web in thinner, cheaper silk.
+pub const THRIFT: f64 = 0.65
+/// Energy she can start a day with.
+pub const DAWN_ENERGY: [f64; 2] = [25.0, 80.0]
+pub const PREY_RATE: [f64; 3] = [1.35, 1.0, 0.7]
+/// Butterflies in every hundred insects by day. They keep to sunny, open places.
+pub const BUTTERFLIES: [u32; 3] = [10, 5, 1]
+pub const EXPOSURE: [f64; 3] = [1.35, 1.0, 0.65]
+// A bigger web is easier for a bird to spot.
+pub const SHOWS: [f64; 3] = [0.8, 1.0, 1.15]
+pub const WINDY: [f64; 3] = [0.9, 0.55, 0.25]
+
+// By kind: gnat, moth, beetle, butterfly, wasp.
+pub const FOOD: [f64; 5] = [2.0, 6.0, 14.0, 10.0, 12.0]
+pub const WRAP_TIME: [u32; 5] = [40, 200, 210, 260, 320]
+// A butterfly's wings take a lot of silk, so its time covers the bite and the winding after it.
+pub const BITE_TIME: [u32; 5] = [36, 50, 330, 300, 30]
+/// Ticks of work lost for each tick her prey is out of reach.
+pub const UNWIND: u32 = 3
+pub const EAT_TIME: [u32; 5] = [70, 160, 340, 220, 280]
+pub const CUT_TIME: u32 = 40
+pub const CARRY_TIME: u32 = 40
+/// Ticks between a stuck insect's bites on the silk, and ticks until it gets free.
+pub const CHEW_TIME: [u32; 5] = [600, 240, 135, 66, 110]
+pub const FLEE_TIME: [u32; 5] = [2400, 840, 3000, 1100, 2600]
+
+// What an insect's `wrap` field means here.
+pub const FIGHTING: u32 = 0
+pub const BITTEN: u32 = 1
+pub const WRAPPED: u32 = 2
+
+// What she is doing.
+pub const IDLE: u32 = 0
+pub const WRAPPING: u32 = 1
+pub const BITING: u32 = 2
+pub const CUTTING: u32 = 3
+pub const EATING: u32 = 4
+pub const FETCHING: u32 = 5
+pub const MENDING: u32 = 6
+pub const EATING_WEB: u32 = 7
+
+// Orders from the player. The first five match what she is doing.
+pub const GO_TO_PREY: u32 = 0
+pub const GO_HUB: u32 = 8
+pub const GO_LEAF: u32 = 9
+pub const DROP_DOWN: u32 = 10
+pub const CLIMB_UP: u32 = 11
+pub const SHAKE_ON: u32 = 12
+pub const SHAKE_OFF: u32 = 13
+pub const STOP_BUILDING: u32 = 14
+pub const SLEEP: u32 = 15
+pub const LAY: u32 = 16
+pub const STOP_LAYING: u32 = 17
+pub const BITE_HIM: u32 = 18
+
+// Why an order is refused.
+pub const DONE: u32 = 0
+pub const NOTHING_THERE: u32 = 1
+pub const NO_WAY: u32 = 2
+pub const NOT_NOW: u32 = 3
+pub const HANDS_FULL: u32 = 4
+
+pub const REACH: f64 = 0.17
+pub const MEND_REACH: f64 = 0.38
+pub const MEND_TICKS: u32 = 10
+
+pub const AWAY: u32 = 0
+pub const WARNING: u32 = 1
+pub const WATCHING: u32 = 2
+pub const STRIKING: u32 = 3
+pub const LEAVING: u32 = 4
+pub const WARN_TICKS: u32 = 290
+pub const FIRST_WARN_TICKS: u32 = 540
+/// A dive that misses is followed by a faster one.
+pub const DIVE_TICKS: [u32; 3] = [84, 66, 54]
+/// How quickly a bird spots a spider that keeps still, in a second.
+pub const KEEN: [f64; 2] = [0.05, 0.19]
+pub const LEAVE_TICKS: u32 = 150
+
+/// 5416 bytes: the walker, sixteen f64 values, thirty-two u32 values, Portia, two more u32 values, the mud dauber, two u32 values, the male, then f64, four u32 and u32 values, and two last f64.
+@repr(C)
+pub struct Life {
+    w: Walker // byte 0
+    energy: f64 // 1648
+    eaten: f64 // 1656, energy from prey so far
+    rate: f64 // 1664, energy for one unit of thread
+    notice: f64 // 1672, how sure the bird is, from 0 to 1
+    keen: f64 // 1680, how quickly this bird notices a spider that keeps still
+    aim_x: f64 // 1688, where the bird strikes
+    aim_y: f64 // 1696
+    mend_x: f64 // 1704
+    mend_y: f64 // 1712
+    air_x: f64 // 1720
+    air_y: f64 // 1728
+    gust: f64 // 1736
+    carried: f64 // 1744, energy left in what she carries
+    spent: f64 // 1752, energy spent on silk
+    back: f64 // 1760, energy regained from silk
+    lean: f64 // 1768, slow drift of the wind
+    version: u32 // 1776
+    tick: u32 // 1780
+    seed: u32 // 1784
+    place: u32 // 1788
+    size: u32 // 1792
+    phase: u32 // 1796
+    clock: u32 // 1800, ticks since the phase began
+    fate: u32 // 1804
+    nodes: u32 // 1808
+    threads: u32 // 1812
+    hub: u32 // 1816
+    leaf: u32 // 1820
+    first: u32 // 1824, first thread of silk; branches come before it
+    cursor: u32 // 1828, thread being laid
+    rng: u32 // 1832
+    doing: u32 // 1836
+    slot: u32 // 1840, the insect she is after, or NONE
+    work: u32 // 1844, ticks spent on this job
+    load: u32 // 1848, kind she carries plus 1, or 0
+    shaking: u32 // 1852
+    stunned: u32 // 1856, ticks until she recovers from a sting
+    bird: u32 // 1860
+    bird_left: u32 // 1864, ticks left in what the bird is doing
+    next_prey: u32 // 1868
+    wasp: u32 // 1872, tick of the day the next wasp comes
+    birds: u32 // 1876, visits so far
+    caught: [u32; 5] // 1880, eaten, by kind
+    slipped: u32 // 1900, stuck insects that got away
+    p: Portia // 1904
+    dives: u32 // 3592, dives on this visit
+    low: u32 // 3596, 1 if she was already hanging when this dive began
+    m: Dauber // 3600
+    day: u32 // 3680, day of her life, from 1
+    last: u32 // 3684, how her last day ends plus 1, or 0
+    s: Suitor // 3688
+    laid: f64 // 5376, energy put into eggs today
+    mated: u32 // 5384, 1 once she can lay
+    eggs: u32 // 5388, laid today
+    supper: u32 // 5392, males eaten
+    waned: u32 // 5396, ticks since that ending began
+    chill: f64 // 5400, how far the cold has come
+    tall: f64 // 5408, how much higher than wide her web is
+}
+
+pub fn Life.new() -> Life {
+    Life {
+        w: Walker.new(), energy: START_ENERGY, eaten: 0.0, rate: 0.0, notice: 0.0, keen: 0.0, aim_x: 0.0, aim_y: 0.0
+        mend_x: 0.0, mend_y: 0.0, air_x: 0.0, air_y: 0.0, gust: 0.0, carried: 0.0, spent: 0.0, back: 0.0, lean: 0.0
+        version: LIFE_VERSION, tick: 0, seed: 0, place: 0, size: 0, phase: BUILDING, clock: 0, fate: ALIVE
+        nodes: 0, threads: 0, hub: 0, leaf: 0, first: 0, cursor: 0, rng: 1, doing: IDLE, slot: NONE, work: 0, load: 0
+        shaking: 0, stunned: 0, bird: AWAY, bird_left: 0, next_prey: 0, wasp: 0, birds: 0, caught: [0; 5], slipped: 0, p: Portia.new(), dives: 0, low: 0, m: Dauber.new(), day: FULL_DAY, last: 0, s: Suitor.new(), laid: 0.0, mated: 0, eggs: 0, supper: 0, waned: 0, chill: 0.0, tall: 1.0
+    }
+}
+
+fn Life.range(mut l: Life, lo: f64, hi: f64) -> f64 {
+    let r = Rng { state: l.rng }
+    let v = r.range(lo, hi)
+    l.rng = r.state
+    v
+}
+
+fn Life.pick(mut l: Life, n: u32) -> u32 {
+    let r = Rng { state: l.rng }
+    let v = r.pick(n)
+    l.rng = r.state
+    v
+}
+
+/// Begin before dawn with nothing but branches. Refuses unknown places and sizes, and small arrays.
+pub fn begin_life(mut l: Life, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], seed: u32, place: u32, size: u32, tall: f64) -> bool {
+    if !(tall >= 1.0 && tall <= TALLEST) { return false }
+    if place > 2 || size > LARGE || nodes.len() < MAX_NODES || threads.len() < MAX_THREADS { return false }
+    let plan = weave(seed, size, tall)
+    let total = 0.0
+    for i in 0..plan.web.nodes.len() { nodes[i] = plan.web.nodes[i].clone() }
+    for i in 0..plan.web.threads.len() {
+        threads[i] = plan.web.threads[i].clone()
+        if i.to_u32() >= plan.first {
+            threads[i].broken = 1
+            threads[i].spun = 0
+            if threads[i].kind != TEMP { total += threads[i].goal }
+        }
+    }
+    for i in 0..prey.len() { prey[i] = Prey.empty() }
+    l = Life.new()
+    l.seed = seed
+    l.place = place
+    l.size = size
+    l.tall = tall
+    let r = Rng.new(seed ^ 424243)
+    l.rng = r.next()
+    l.nodes = plan.web.nodes.len().to_u32()
+    l.threads = plan.web.threads.len().to_u32()
+    l.hub = plan.hub
+    l.leaf = plan.leaf
+    l.first = plan.first
+    l.cursor = plan.first
+    l.rate = BUILD_COST[size.to_u64()] / total
+    let start = threads[plan.first.to_u64()].a.to_u64()
+    l.w.x = nodes[start].x
+    l.w.y = nodes[start].y
+    l.lean = l.range(0.0, 6.0)
+    true
+}
+
+/// Distance she covers in a second while laying silk, and while walking to the next strand.
+pub const LAY_SPEED: f64 = 3.8
+pub const RETURN_SPEED: f64 = 4.0
+
+fn build_tick(mut l: Life, mut nodes: [Node], mut threads: [Thread]) {
+    let left = DT
+    while left > 0.0 && l.cursor < l.threads {
+        let i = l.cursor.to_u64()
+        // `line` says whether she has reached the start of this thread.
+        let laying = l.w.line > 0.5
+        let to = if laying { threads[i].b.to_u64() } else { threads[i].a.to_u64() }
+        let dx = nodes[to].x - l.w.x
+        let dy = nodes[to].y - l.w.y
+        let d = std.f64.sqrt(dx * dx + dy * dy)
+        let speed = if laying { LAY_SPEED } else { RETURN_SPEED }
+        if d > speed * left {
+            l.w.x += dx / d * speed * left
+            l.w.y += dy / d * speed * left
+            left = 0.0
+        } else {
+            left -= d / speed
+            l.w.x = nodes[to].x
+            l.w.y = nodes[to].y
+            if laying {
+                l.w.line = 0.0
+                finish_strand(mut l, mut threads, i)
+                l.cursor += 1
+            } else {
+                l.w.line = 1.0
+            }
+        }
+    }
+    if l.cursor >= l.threads { begin_day(mut l, nodes, mut threads) }
+}
+
+fn finish_strand(mut l: Life, mut threads: [Thread], i: u64) {
+    threads[i].broken = 0
+    threads[i].spun = 1
+    if threads[i].kind != TEMP {
+        l.energy -= threads[i].goal * l.rate
+        l.spent += threads[i].goal * l.rate
+    }
+    // She takes up the temporary spiral as the sticky one reaches it.
+    if threads[i].kind == SPIRAL {
+        for k in l.first.to_u64()..i {
+            if threads[k].kind == TEMP && threads[k].broken == 0 && threads[k].b <= threads[i].b { take_up(mut threads[k]) }
+        }
+    }
+}
+
+fn take_up(mut t: Thread) {
+    snap(mut t)
+    t.spun = 0
+}
+
+/// How far her web reaches up and down compared with a round one. It's narrower by as much.
+pub fn Life.high(l: Life) -> f64 { std.f64.sqrt(l.tall) }
+
+/// How far into FULL_DAY's list this day is.
+pub fn Life.stage(l: Life) -> u64 { std.num.min(std.num.max(l.day, 1), FULL_DAY).to_u64() - 1 }
+/// Days past FULL_DAY, up to 12.
+pub fn Life.late(l: Life) -> f64 { if l.day > FULL_DAY { std.num.min(l.day - FULL_DAY, 12).to_f64() } else { 0.0 } }
+
+/// Set which day of her life this is, what she wakes with, and whether she has mated. Only before the first tick.
+pub fn dawn(mut l: Life, day: u32, energy: f64, mated: bool) -> bool {
+    if l.tick != 0 || l.phase != BUILDING || day == 0 || !(energy >= DAWN_ENERGY[0] && energy <= DAWN_ENERGY[1]) { return false }
+    l.day = day
+    // The seed grows the same bush and web all her life. Weather, insects, and hunters change from day to day.
+    if day > 1 {
+        let r = Rng.new(l.seed ^ 424243 ^ std.num.min(day, 1000) * 7919)
+        l.rng = r.next()
+        l.lean = l.range(0.0, 6.0)
+    }
+    l.mated = if mated { 1 } else { 0 }
+    l.energy += energy - START_ENERGY
+    l.rate *= std.f64.min(1.0, THRIFT * l.energy / BUILD_COST[l.size.to_u64()])
+    true
+}
+
+fn begin_day(mut l: Life, nodes: [Node], mut threads: [Thread]) {
+    for i in 0..threads.len() { if threads[i].kind == TEMP { take_up(mut threads[i]) } }
+    l.w.stand(nodes, threads, l.leaf)
+    l.w.seen = count_broken(threads)
+    l.w.line = 0.0
+    l.phase = DAY
+    l.clock = 0
+    l.next_prey = 240
+    l.bird_left = (l.range(28.0, 42.0) * 120.0 * BIRD_REST[l.stage()]).to_u32()
+    l.wasp = MORNING_TICKS + (l.range(10.0, 45.0) * 120.0).to_u32()
+    // Deep bramble is her country, so there she comes sooner, and may come twice.
+    l.p.due = if l.place == 2 { 4800 + (l.range(0.0, 20.0) * 120.0).to_u32() } else { MORNING_TICKS - 1200 + (l.range(0.0, 45.0) * 120.0).to_u32() }
+    l.m.due = (l.range(14.0, 24.0) * 120.0).to_u32()
+    // The mud dauber comes later in the day at first, and not at all before the third.
+    if l.stage() == 3 { l.m.due += 2400 }
+    if l.stage() == 2 { l.m.due += 6000 }
+    if DAUBER_VISITS[l.stage()] == 0 { l.m.due = NONE }
+    if l.day < 2 { l.p.due = NONE }
+    // The first male is certain to come on his day. After that they come on some days, and seldom once she has mated.
+    let chance: u32 = if l.mated == 1 { 25 } else { if l.day == SUITOR_DAY { 100 } else { 60 } }
+    let comes = l.pick(100) < chance
+    let when = (l.range(30.0, 70.0) * 120.0).to_u32()
+    if comes && l.day >= SUITOR_DAY { l.s.due = when }
+}
+
+pub fn Life.in_leaf(l: Life, nodes: [Node]) -> bool {
+    let k = l.leaf.to_u64()
+    let dx = l.w.x - nodes[k].x
+    let dy = l.w.y - nodes[k].y
+    l.w.mode == ON_SILK && dx * dx + dy * dy < 0.0036
+}
+
+/// Whether an insect is held in the web, fighting or not.
+pub fn Prey.is_held(p: Prey) -> bool { p.is_out() && p.side != NOBODY_THREW && p.bonds() > 0 }
+
+/// Send her to a point on the silk or the branches. Drops whatever she was about to do.
+pub fn go(mut l: Life, nodes: [Node], threads: [Thread], x: f64, y: f64) -> u32 {
+    if l.phase != DAY && l.phase != DUSK { return NOT_NOW }
+    l.quit()
+    l.w.stay = 0
+    if l.w.send(nodes, threads, x, y, CLICK_REACH) { return DONE }
+    if l.w.lost == 1 { NO_WAY } else { NOTHING_THERE }
+}
+
+fn Life.quit(mut l: Life) {
+    l.doing = IDLE
+    l.slot = NONE
+    l.work = 0
+    l.shaking = 0
+}
+
+/// Mend torn silk near a point.
+pub fn mend(mut l: Life, nodes: [Node], threads: [Thread], x: f64, y: f64) -> u32 {
+    if l.phase != DAY && l.phase != DUSK { return NOT_NOW }
+    if !(x > -100.0 && x < 100.0 && y > -100.0 && y < 100.0) { return NOTHING_THERE }
+    if next_tear(l, nodes, threads, x, y) == NONE { return NOTHING_THERE }
+    l.quit()
+    l.w.stay = 0
+    if !l.w.send(nodes, threads, x, y, 1.5) { return NO_WAY }
+    l.doing = MENDING
+    l.mend_x = x
+    l.mend_y = y
+    DONE
+}
+
+/// The torn thread nearest a point that can be tied to standing silk, or NONE.
+fn next_tear(l: Life, nodes: [Node], threads: [Thread], x: f64, y: f64) -> u32 {
+    let home = weave(l.seed, l.size, l.tall).web.nodes
+    let on = attached(nodes, threads)
+    let best = NONE
+    let near = MEND_REACH * MEND_REACH
+    for i in l.first.to_u64()..threads.len() {
+        let t = threads[i].clone()
+        if t.broken == 1 && t.spun == 1 && (on[t.a.to_u64()] || on[t.b.to_u64()]) {
+            let dx = (home[t.a.to_u64()].x + home[t.b.to_u64()].x) * 0.5 - x
+            let dy = (home[t.a.to_u64()].y + home[t.b.to_u64()].y) * 0.5 - y
+            // Frame first, then spokes, then sticky silk, as when building.
+            let d = dx * dx + dy * dy
+            if d < MEND_REACH * MEND_REACH {
+                let rank = d * 0.1 + if t.kind == SPIRAL { MEND_REACH * MEND_REACH * 0.9 } else { 0.0 }
+                if rank < near {
+                    near = rank
+                    best = i.to_u32()
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Lay one torn thread again. Returns false when nothing near is left to mend.
+fn relay(mut l: Life, mut nodes: [Node], mut threads: [Thread]) -> bool {
+    let plan = weave(l.seed, l.size, l.tall)
+    let on = attached(nodes, threads)
+    drop_loose(mut nodes, mut threads, plan.web.nodes, 0, on)
+    let k = next_tear(l, nodes, threads, l.mend_x, l.mend_y)
+    if k == NONE { return false }
+    let i = k.to_u64()
+    let held = held_nodes(nodes, threads)
+    let a = threads[i].a.to_u64()
+    let b = threads[i].b.to_u64()
+    if !held[a] { place(mut nodes, plan.web.nodes, a) }
+    if !held[b] { place(mut nodes, plan.web.nodes, b) }
+    threads[i] = plan.web.threads[i].clone()
+    fit(nodes, mut threads[i])
+    let cost = threads[i].goal * l.rate
+    l.energy -= cost
+    l.spent += cost
+    true
+}
+
+/// Give an order. `slot` is an insect for the first six orders.
+pub fn order(mut l: Life, nodes: [Node], threads: [Thread], prey: [Prey], what: u32, slot: u32) -> u32 {
+    if l.phase == BUILDING {
+        // She may stop once the sticky spiral has begun, and goes straight to the signal thread.
+        if what != STOP_BUILDING || threads[l.cursor.to_u64()].kind != SPIRAL { return NOT_NOW }
+        l.cursor = l.threads - 1
+        l.w.line = 0.0
+        return DONE
+    }
+    if l.phase == NIGHT { return NOT_NOW }
+    if what <= FETCHING {
+        if what == EATING && l.load > 0 {
+            l.quit()
+            l.doing = EATING
+            return DONE
+        }
+        if slot.to_u64() >= prey.len() || !prey[slot.to_u64()].is_held() { return NOTHING_THERE }
+        let calm = prey[slot.to_u64()].wrap != FIGHTING
+        if calm != (what == EATING || what == FETCHING) && what != GO_TO_PREY && what != CUTTING { return NOT_NOW }
+        if what != GO_TO_PREY && l.load > 0 { return HANDS_FULL }
+        // Changing her mind on arrival must not send her walking again.
+        let same = l.slot == slot
+        l.quit()
+        l.w.stay = 0
+        l.slot = slot
+        l.doing = what
+        if !same && !l.near_prey(prey) {
+            if !l.w.send(nodes, threads, prey[slot.to_u64()].x, prey[slot.to_u64()].y, 0.5) {
+                l.quit()
+                return NO_WAY
+            }
+        }
+        return DONE
+    }
+    if what == GO_HUB || what == GO_LEAF {
+        l.quit()
+        l.w.stay = 0
+        return if l.w.send_home(nodes, threads, if what == GO_HUB { l.hub } else { l.leaf }) { DONE } else { NO_WAY }
+    }
+    if what == DROP_DOWN {
+        if l.w.mode == ON_LINE { return NOT_NOW }
+        l.quit()
+        l.w.goal = NONE
+        l.w.fall(nodes, threads, DROP)
+        l.w.stay = 1
+        return DONE
+    }
+    if what == CLIMB_UP {
+        if l.w.stay == 0 { return NOT_NOW }
+        l.w.stay = 0
+        return DONE
+    }
+    if what == SHAKE_ON {
+        if l.w.mode == ON_LINE || l.in_leaf(nodes) { return NOT_NOW }
+        l.quit()
+        l.w.goal = NONE
+        l.shaking = 1
+        return DONE
+    }
+    if what == SHAKE_OFF {
+        l.shaking = 0
+        return DONE
+    }
+    if what == EATING_WEB {
+        if l.phase != DUSK { return NOT_NOW }
+        l.quit()
+        l.w.stay = 0
+        if !l.w.send_home(nodes, threads, l.hub) { return NO_WAY }
+        l.doing = EATING_WEB
+        return DONE
+    }
+    if what == LAY {
+        if (l.phase != DUSK && l.waned == 0) || !l.in_leaf(nodes) || l.load > 0 || l.mated == 0 || l.energy <= LAY_FLOOR { return NOT_NOW }
+        l.quit()
+        l.doing = LAY
+        return DONE
+    }
+    if what == STOP_LAYING {
+        if l.doing != LAY { return NOT_NOW }
+        l.quit()
+        return DONE
+    }
+    if what == BITE_HIM { return if bite_him(mut l) { DONE } else { NOTHING_THERE } }
+    if what == SLEEP {
+        if l.phase != DUSK || l.last != 0 || !l.in_leaf(nodes) || l.load > 0 { return NOT_NOW }
+        l.finish(ALIVE)
+        return DONE
+    }
+    NOT_NOW
+}
+
+fn Life.near_prey(l: Life, prey: [Prey]) -> bool {
+    if l.slot == NONE || l.w.mode == ON_LINE { return false }
+    let p = l.slot.to_u64()
+    let dx = prey[p].x - l.w.x
+    let dy = prey[p].y - l.w.y
+    let reach = REACH + prey[p].radius
+    dx * dx + dy * dy < reach * reach
+}
+
+fn Life.finish(mut l: Life, fate: u32) {
+    l.phase = NIGHT
+    l.clock = 0
+    l.fate = fate
+    l.quit()
+}
+
+/// How long her present job takes, in ticks. 0 if it has no fixed length.
+pub fn job_length(l: Life, prey: [Prey]) -> u32 {
+    if l.slot == NONE { return 0 }
+    let k = prey[l.slot.to_u64()].kind.to_u64()
+    if l.doing == WRAPPING { return (WRAP_TIME[k].to_f64() * WRAP_PACE[l.size.to_u64()] + 0.5).to_u32() }
+    if l.doing == BITING { return BITE_TIME[k] }
+    if l.doing == CUTTING { return CUT_TIME }
+    if l.doing == EATING { return EAT_TIME[k] }
+    if l.doing == FETCHING { return CARRY_TIME }
+    0
+}
+
+fn labor(mut l: Life, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) {
+    if l.stunned > 0 {
+        l.stunned -= 1
+        return
+    }
+    if l.doing == EATING && l.load > 0 {
+        l.eat_load()
+        return
+    }
+    // A meal carried home is eaten as soon as she is safe.
+    if l.load > 0 && l.doing == IDLE && l.w.goal == NONE && l.in_leaf(nodes) {
+        l.doing = EATING
+        return
+    }
+    if l.doing == MENDING {
+        if l.w.goal != NONE || l.w.mode == ON_LINE { return }
+        l.work += 1
+        if l.work % MEND_TICKS == 0 {
+            if l.energy < 3.0 || !relay(mut l, mut nodes, mut threads) { l.quit() }
+        }
+        return
+    }
+    if l.doing == LAY {
+        if !l.in_leaf(nodes) || l.energy <= LAY_FLOOR {
+            l.quit()
+            return
+        }
+        l.work += 1
+        l.energy -= LAY_RATE * DT
+        l.laid += LAY_RATE * DT
+        l.eggs = (l.laid * EGGS_PER_ENERGY * CLUTCH[l.size.to_u64()]).to_u32()
+        return
+    }
+    if l.doing == EATING_WEB {
+        if l.w.goal != NONE || l.w.mode == ON_LINE { return }
+        l.work += 1
+        if l.work % 3 == 0 {
+            let last = NONE
+            for i in l.first.to_u64()..threads.len() { if threads[i].kind == SPIRAL && threads[i].broken == 0 { last = i.to_u32() } }
+            if last == NONE {
+                l.quit()
+                return
+            }
+            let gain = threads[last.to_u64()].goal * l.rate * RECYCLED
+            l.feed(gain)
+            l.back += gain
+            take_up(mut threads[last.to_u64()])
+        }
+        return
+    }
+    if l.slot == NONE { return }
+    let p = l.slot.to_u64()
+    if !prey[p].is_held() {
+        l.quit()
+        return
+    }
+    if !l.near_prey(prey) {
+        // Silk already wound stays on for a moment, so a swing of the web costs her a little, not everything.
+        l.work = if l.work > UNWIND { l.work - UNWIND } else { 0 }
+        // Prey swings about, so she keeps correcting her way.
+        if l.w.goal == NONE || l.tick % 20 == 0 {
+            if !l.w.send(nodes, threads, prey[p].x, prey[p].y, 0.5) && l.w.goal == NONE && l.w.mode == ON_SILK { l.quit() }
+        }
+        return
+    }
+    l.w.goal = NONE
+    if l.doing == GO_TO_PREY { return }
+    l.work += 1
+    let k = prey[p].kind.to_u64()
+    if l.doing == EATING {
+        let bite = FOOD[k] / EAT_TIME[k].to_f64()
+        l.feed(bite)
+        l.eaten += bite
+        // `busy` counts how much is gone, so an interrupted meal can be finished later.
+        prey[p].busy += 1
+        if prey[p].busy >= EAT_TIME[k] {
+            l.caught[k] += 1
+            prey[p] = Prey.empty()
+            l.quit()
+        }
+        return
+    }
+    if l.work < job_length(l, prey) { return }
+    if l.doing == BITING && prey[p].kind == WASP {
+        l.energy -= STING
+        l.stunned = 150
+        prey[p].busy += 200
+        l.doing = GO_TO_PREY
+        l.work = 0
+        return
+    }
+    if l.doing == WRAPPING || l.doing == BITING {
+        prey[p].wrap = if l.doing == WRAPPING { WRAPPED } else { BITTEN }
+        prey[p].busy = 0
+        l.doing = GO_TO_PREY
+        l.work = 0
+        return
+    }
+    if l.doing == CUTTING {
+        for b in 0..MAX_BONDS {
+            if prey[p].bond[b] != NO_THREAD { if threads[prey[p].bond[b].to_u64()].kind == SPIRAL { snap(mut threads[prey[p].bond[b].to_u64()]) } }
+        }
+        if prey[p].wrap == FIGHTING { prey[p].escape() } else { prey[p].clear = 1 }
+        l.quit()
+        return
+    }
+    if l.doing == FETCHING {
+        l.load = prey[p].kind + 1
+        l.carried = FOOD[k] * (1.0 - prey[p].busy.to_f64() / EAT_TIME[k].to_f64())
+        prey[p] = Prey.empty()
+        l.quit()
+        // With no way home she keeps hold of it and waits.
+        if !l.w.send_home(nodes, threads, l.leaf) { l.w.goal = NONE }
+    }
+}
+
+fn Life.feed(mut l: Life, much: f64) { l.energy = std.f64.min(FULL, l.energy + much) }
+
+fn Life.eat_load(mut l: Life) {
+    let k = (l.load - 1).to_u64()
+    let bite = std.f64.min(FOOD[k] / EAT_TIME[k].to_f64(), l.carried)
+    l.work += 1
+    l.feed(bite)
+    l.eaten += bite
+    l.carried -= bite
+    if l.carried <= 0.0001 {
+        l.caught[k] += 1
+        l.carried = 0.0
+        l.load = 0
+        l.quit()
+    }
+}
+
+/// Bring insects in on the breeze.
+fn arrive(mut l: Life, nodes: [Node], mut prey: [Prey]) {
+    if l.ends_by(FREEZE) || l.ends_by(DROUGHT) { return }
+    let wasp = l.phase == DAY && l.clock == l.wasp
+    if wasp { l.wasp = l.clock + (l.range(45.0, 70.0) * 120.0).to_u32() }
+    // A courting male shakes the web, and fewer insects blunder in.
+    if l.next_prey > 0 && (l.s.state == ABSENT || l.tick % 3 != 0) { l.next_prey -= 1 }
+    if l.next_prey > 0 && !wasp { return }
+    if !wasp {
+        let slow = if l.phase == DUSK { 1.8 } else { 1.0 }
+        l.next_prey = (l.range(1.9, 4.3) * slow * (1.0 + 0.07 * l.late()) / PREY_RATE[l.place.to_u64()] * 120.0).to_u32()
+    }
+    let free = prey.len()
+    for i in 0..prey.len() { if free == prey.len() && prey[i].state == EMPTY { free = i } }
+    if free == prey.len() { return }
+    let roll = l.pick(100)
+    let kind = GNAT
+    if l.phase == DUSK {
+        if roll < 70 { kind = MOTH }
+    } else { if l.clock < MORNING_TICKS {
+        if roll >= 56 { kind = MOTH }
+        if roll >= 90 { kind = BEETLE }
+        if roll >= 100 - BUTTERFLIES[l.place.to_u64()] { kind = BUTTERFLY }
+    } else {
+        if roll >= 40 { kind = MOTH }
+        if roll >= 68 { kind = BEETLE }
+        if roll >= 100 - BUTTERFLIES[l.place.to_u64()] { kind = BUTTERFLY }
+    } }
+    if wasp { kind = WASP }
+    let from = if l.pick(2) == 0 { -4.6 } else { 4.6 }
+    let y = l.range(-1.3, 1.0) * l.high()
+    prey[free] = Prey.of(kind, from, y, 0.0, 0.0)
+    prey[free].side = NOBODY_THREW
+    prey[free].stray = LIVING_WILD
+    let h = l.hub.to_u64()
+    // Some head through the web without seeing it. The rest pass in front of it.
+    if wasp || l.pick(100) < 62 {
+        prey[free].goal_x = nodes[h].x + l.range(-0.75, 0.75) * SIZE_SCALE[2] / l.high()
+        prey[free].goal_y = nodes[h].y + l.range(-0.95, 0.95) * SIZE_SCALE[2] * l.high()
+    } else {
+        prey[free].clear = 1
+        prey[free].goal_x = l.range(-1.8, 1.8) / l.high()
+        prey[free].goal_y = l.range(-1.5, 1.4) * l.high()
+    }
+}
+
+/// Let insects roam, struggle, bite through silk, and get away.
+fn stir(mut l: Life, nodes: [Node], mut threads: [Thread], mut prey: [Prey]) {
+    for i in 0..prey.len() {
+        if prey[i].is_out() {
+            let k = prey[i].kind.to_u64()
+            if prey[i].side == NOBODY_THREW {
+                let dx = prey[i].goal_x - prey[i].x
+                let dy = prey[i].goal_y - prey[i].y
+                prey[i].calm += 1
+                if prey[i].clear != 2 && (dx * dx + dy * dy < 0.04 || prey[i].calm > 900) {
+                    prey[i].calm = 0
+                    prey[i].load_goal(if prey[i].clear == 1 { l.pick(3) } else { 0 }, l.range(-1.8, 1.8) / l.high(), l.range(-1.5, 1.4) * l.high())
+                }
+            } else { if prey[i].bonds() == 0 {
+                // Fighting insects fly off. Bundles fall.
+                if prey[i].wrap == FIGHTING && prey[i].clear == 0 {
+                    prey[i].escape()
+                    l.slipped += 1
+                }
+            } else { if prey[i].wrap == FIGHTING && l.cold() < 0.4 {
+                let holding = l.slot == i.to_u32() && l.work > 0 && (l.doing == WRAPPING || l.doing == BITING)
+                // Loose scales let moths and butterflies slip even while they are being wrapped.
+                let slippery = (prey[i].kind == MOTH || prey[i].kind == BUTTERFLY) && l.doing == WRAPPING
+                if !holding || slippery { prey[i].busy += 1 }
+                if !holding && prey[i].busy % CHEW_TIME[k] == CHEW_TIME[k] - 1 {
+                    bite(prey[i], nodes, mut threads)
+                    prey[i].vx = prey[i].vx + if prey[i].busy / CHEW_TIME[k] % 2 == 0 { KICK } else { -KICK }
+                    prey[i].busy += 1
+                }
+                if prey[i].busy >= FLEE_TIME[k] {
+                    prey[i].escape()
+                    l.slipped += 1
+                }
+            } } }
+            let far = prey[i].x < -4.9 || prey[i].x > 4.9 || prey[i].y > 3.6 || prey[i].y < -4.5
+            if far { prey[i] = Prey.empty() }
+        }
+    }
+}
+
+/// Choose where a flying insect goes next: off the edge, or somewhere else in view.
+fn Prey.load_goal(mut p: Prey, choice: u32, x: f64, y: f64) {
+    if choice == 0 {
+        p.clear = 2
+        p.goal_x = if p.x + p.vx < 0.0 { -6.0 } else { 6.0 }
+        p.goal_y = p.y
+    } else {
+        p.goal_x = x
+        p.goal_y = y
+    }
+}
+
+fn hunt(mut l: Life, nodes: [Node], mut threads: [Thread]) {
+    // No bird comes while the mud dauber is about.
+    if l.bird == AWAY && l.m.state != QUIET { return }
+    let hidden = l.in_leaf(nodes)
+    // Birds find a spider that sits out in the open sooner than one that keeps to her leaf.
+    let passes: u32 = if l.bird != AWAY { 1 } else { if hidden { l.tick % 2 } else { if l.tick % 3 == 0 { 2 } else { 1 } } }
+    l.bird_left = if l.bird_left > passes { l.bird_left - passes } else { 0 }
+    // A dive follows her, and misses only if she drops or climbs after it has begun.
+    let dodged = l.w.stay != l.low
+    if l.bird == WATCHING {
+        let busy = l.doing != IDLE && l.work > 0
+        let rate = if hidden { -0.3 } else {
+            let seen = l.keen + if l.w.moving == 1 { 0.34 } else { 0.0 } + if busy { 0.18 } else { 0.0 }
+            seen * EXPOSURE[l.place.to_u64()] * SHOWS[l.size.to_u64()] * if l.shaking == 1 { BLUR[l.size.to_u64()] } else { 1.0 } * if l.w.stay == 1 { 0.6 } else { 1.0 }
+        }
+        l.notice = std.f64.max(0.0, std.f64.min(1.0, l.notice + rate * DT))
+        if l.notice >= 1.0 {
+            l.bird = STRIKING
+            l.bird_left = DIVE_TICKS[l.dives.to_u64()]
+            l.dives += 1
+            l.low = l.w.stay
+        }
+    }
+    // It follows her until she is out of sight.
+    if l.bird == STRIKING && !hidden && !dodged {
+        l.aim_x = l.w.x
+        l.aim_y = l.w.y
+    }
+    if l.bird_left > 0 { return }
+    if l.bird == AWAY {
+        // None come at dusk.
+        if l.phase != DAY || l.clock + 1200 > DAY_TICKS || l.lull() {
+            l.bird_left = 1200
+            return
+        }
+        l.bird = WARNING
+        l.bird_left = if l.birds == 0 { FIRST_WARN_TICKS } else { WARN_TICKS }
+        l.birds += 1
+        return
+    }
+    if l.bird == WARNING {
+        l.bird = WATCHING
+        l.bird_left = 480 + l.pick(480)
+        l.notice = 0.1
+        l.keen = l.range(KEEN[0], KEEN[1]) * (BIRD_EYE[l.stage()] + 0.12 * l.late())
+        l.dives = 0
+        return
+    }
+    if l.bird == STRIKING {
+        let spat = !hidden && !dodged && l.size == SPINY && l.energy > PECKED && l.pick(100) < SPINES
+        if !hidden && !dodged && !spat {
+            l.finish(TAKEN)
+            return
+        }
+        tear_hole(nodes, mut threads, l.aim_x, l.aim_y)
+        if spat {
+            // Too hard and spiny to swallow. It gives up on her.
+            l.energy -= PECKED
+            l.bird = LEAVING
+            l.bird_left = LEAVE_TICKS
+            return
+        }
+        // It knows she is there now, and comes round again unless she has hidden.
+        if !hidden && l.dives < 3 {
+            l.bird = WATCHING
+            l.bird_left = 300 + l.pick(240)
+            l.notice = 0.45
+            return
+        }
+    }
+    if l.bird == LEAVING {
+        l.bird = AWAY
+        let wait = if l.clock < MORNING_TICKS { l.range(34.0, 50.0) } else { l.range(26.0, 40.0) }
+        l.bird_left = (wait * 120.0 * (BIRD_REST[l.stage()] - 0.04 * l.late())).to_u32()
+        return
+    }
+    l.bird = LEAVING
+    l.bird_left = LEAVE_TICKS
+}
+
+pub const HOLE: f64 = 0.26
+
+fn tear_hole(nodes: [Node], mut threads: [Thread], x: f64, y: f64) {
+    for i in 0..threads.len() {
+        if threads[i].broken == 0 && threads[i].touches_prey() {
+            let dx = (nodes[threads[i].a.to_u64()].x + nodes[threads[i].b.to_u64()].x) * 0.5 - x
+            let dy = (nodes[threads[i].a.to_u64()].y + nodes[threads[i].b.to_u64()].y) * 0.5 - y
+            if dx * dx + dy * dy < HOLE * HOLE { snap(mut threads[i]) }
+        }
+    }
+}
+
+fn Life.breathe(mut l: Life) {
+    let t = l.tick.to_f64() * DT
+    let base = WINDY[l.place.to_u64()] * if l.phase == DAY && l.clock > MORNING_TICKS { 1.0 } else { 0.55 }
+    l.air_x = base * std.f64.sin(t * 0.045 + l.lean)
+    l.air_y = 0.15 * base * std.f64.sin(t * 0.031 + l.lean * 2.0)
+    l.gust = 1.0 + 0.5 * std.f64.sin(t * 1.3) + 0.3 * std.f64.sin(t * 2.9 + 1.0)
+}
+
+/// Advance the day by one tick.
+pub fn live(mut l: Life, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) {
+    if l.phase == NIGHT { return }
+    l.tick += 1
+    l.clock += 1
+    l.breathe()
+    if l.phase == BUILDING {
+        build_tick(mut l, mut nodes, mut threads)
+        return
+    }
+    l.w.weigh(mut nodes, threads)
+    simulate_in(mut nodes, mut threads, mut prey, Air { x: l.air_x, y: l.air_y, gust: l.gust })
+    let speed: f64 = 1.0
+    if l.load > 0 { speed = 0.65 }
+    if l.stunned > 0 { speed = 0.0 }
+    speed *= 1.0 - 0.92 * l.cold()
+    l.w.tick(nodes, threads, speed)
+    labor(mut l, mut nodes, mut threads, mut prey)
+    arrive(mut l, nodes, mut prey)
+    stir(mut l, nodes, mut threads, mut prey)
+    // Resting in her leaf costs half as much as sitting out.
+    let use_up = LIVING * APPETITE[l.size.to_u64()] * (1.0 + 0.06 * l.late()) * if l.in_leaf(nodes) { 0.5 } else { 1.0 }
+    if l.w.moving == 1 { use_up += WALKING }
+    if l.doing != IDLE && l.doing != EATING && l.work > 0 { use_up += WORKING }
+    if l.shaking == 1 {
+        use_up += SHAKING
+        let h = l.hub.to_u64()
+        nodes[h].vx = nodes[h].vx + 0.35 * std.f64.sin(l.tick.to_f64() * 0.42)
+    }
+    l.energy -= use_up * DT
+    if wane(mut l, nodes, mut threads, mut prey) {
+        l.finish(l.last_fate())
+        return
+    }
+    // The cold and the mantis are quicker than hunger.
+    if l.ends_by(FREEZE) || l.ends_by(INVADER) { l.energy = std.f64.max(l.energy, 0.5) }
+    hunt(mut l, nodes, mut threads)
+    if l.phase == NIGHT { return }
+    if stalk(mut l, mut nodes, threads, prey) {
+        l.finish(POUNCED)
+        return
+    }
+    court(mut l, mut nodes, threads, mut prey)
+    if seek(mut l, nodes) {
+        l.finish(STUNG)
+        return
+    }
+    if l.tick % 60 == 0 {
+        let home = weave(l.seed, l.size, l.tall).web.nodes
+        sweep(mut nodes, mut threads, home)
+    }
+    // Prey, a bird, or her own work may have cut her thread since she moved.
+    l.w.catch_up(nodes, threads)
+    if l.p.state != GONE { l.p.w.catch_up(nodes, threads) }
+    if l.s.state != ABSENT { l.s.w.catch_up(nodes, threads) }
+    if l.energy <= 0.0 {
+        l.energy = 0.0
+        l.finish(if l.ends_by(DROUGHT) { PARCHED } else { STARVED })
+        return
+    }
+    if l.phase == DAY && l.clock >= DAY_TICKS {
+        l.phase = DUSK
+        l.clock = 0
+    }
+    if l.phase == DUSK && l.clock >= DUSK_TICKS {
+        if l.last != 0 {
+            l.finish(l.last_fate())
+            return
+        }
+        if l.in_leaf(nodes) { l.finish(ALIVE) } else {
+            l.energy = std.f64.max(l.energy - COLD_NIGHT, 0.0)
+            l.finish(if l.energy > 0.0 { CAUGHT_OUT } else { STARVED })
+        }
+    }
+}
+
+pub fn hash_life(l: Life, nodes: [Node], threads: [Thread], prey: [Prey]) -> u64 {
+    let h = hash_web(nodes, threads, HASH_START)
+    h = hash_f64(h, l.w.x)
+    h = hash_f64(h, l.m.x)
+    h = hash_f64(h, l.m.eye)
+    h = hash_f64(h, l.w.y)
+    h = hash_f64(h, l.energy)
+    h = hash_f64(h, l.notice)
+    h = hash_f64(h, l.p.w.x)
+    h = hash_f64(h, l.p.nerve)
+    h = hash_f64(h, l.s.w.x)
+    h = hash_f64(h, l.laid)
+    h = hash_f64(h, l.rng.to_f64())
+    h = hash_f64(h, l.tick.to_f64())
+    for i in 0..prey.len() {
+        h = hash_f64(h, prey[i].x)
+        h = hash_f64(h, prey[i].y)
+        h = hash_f64(h, prey[i].busy.to_f64())
+    }
+    h
+}
+
+/// A whole life in one place, for tests and the page's self-check.
+pub struct Den { life: Life, nodes: Vec<Node>, threads: Vec<Thread>, prey: Vec<Prey> }
+
+pub fn Den.new(seed: u32, place: u32, size: u32) -> Den { Den.shaped(seed, place, size, 1.0) }
+
+pub fn Den.shaped(seed: u32, place: u32, size: u32, tall: f64) -> Den {
+    let d = Den { life: Life.new(), nodes: [], threads: [], prey: [] }
+    for _ in 0..MAX_NODES { d.nodes.push(Node.at(0.0, 0.0, 1)) }
+    d.nodes[1].x = 1.0
+    for _ in 0..MAX_THREADS { d.threads.push(Thread.between(d.nodes, 0, 1, FRAME, Silk {})) }
+    for _ in 0..MAX_PREY { d.prey.push(Prey.empty()) }
+    assert begin_life(mut d.life, mut d.nodes, mut d.threads, mut d.prey, seed, place, size, tall)
+    d.nodes.truncate(d.life.nodes.to_u64())
+    d.threads.truncate(d.life.threads.to_u64())
+    d
+}
+
+pub fn Den.run(mut d: Den, ticks: u32) {
+    for _ in 0..ticks { live(mut d.life, mut d.nodes, mut d.threads, mut d.prey) }
+}
+pub fn Den.go(mut d: Den, x: f64, y: f64) -> u32 { go(mut d.life, d.nodes, d.threads, x, y) }
+pub fn Den.order(mut d: Den, what: u32, slot: u32) -> u32 { order(mut d.life, d.nodes, d.threads, d.prey, what, slot) }
+pub fn Den.hash(d: Den) -> u64 { hash_life(d.life, d.nodes, d.threads, d.prey) }
+
+/// Skip to the moment the web is finished.
+pub fn Den.build(mut d: Den) { while d.life.phase == BUILDING { d.run(1) } }
+
+/// Hash a scripted stretch of one day.
+pub fn life_hash_check() -> u64 {
+    let d = Den.new(7, 1, 1)
+    d.build()
+    let h = HASH_START
+    for i in 0..24 {
+        if i % 4 == 0 { let _ = d.order(GO_HUB, 0) }
+        if i % 4 == 1 { let _ = d.go(0.4, 0.3) }
+        if i % 4 == 2 { for k in 0..MAX_PREY { if d.prey[k].is_held() { let _ = d.order(WRAPPING, k.to_u32()) } } }
+        if i == 11 { let _ = d.order(DROP_DOWN, 0) }
+        d.run(150)
+        h = hash_f64(h, std.f64.from_bits(d.hash() & 4503599627370495))
+    }
+    h
+}

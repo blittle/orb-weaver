@@ -1,0 +1,155 @@
+namespace orbweaver
+
+// A mud dauber: a wasp that stocks her nest with live, paralyzed spiders. She searches the web by
+// flying over it, notices movement first, and follows a spider that drops. Only the leaf hides from her.
+
+pub const QUIET: u32 = 0
+pub const COMING: u32 = 1
+pub const SEARCHING: u32 = 2
+pub const CHASING: u32 = 3
+pub const GOING: u32 = 4
+
+/// How near she must pass to notice a spider.
+pub const SIGHT: f64 = 0.55
+/// How fast she notices one within sight, in a second: keeping still, and moving or working.
+pub const SEES_STILL: f64 = 0.26
+pub const SEES_MOVING: f64 = 2.0
+pub const SEARCH_SPEED: f64 = 0.85
+pub const CHASE_SPEED: f64 = 2.1
+/// Ticks she hovers, locked on, before she flies at a spider.
+pub const LOCK_TICKS: u32 = 30
+pub const STING_REACH: f64 = 0.08
+
+/// 80 bytes: seven f64 values, then six u32 values.
+@repr(C)
+pub struct Dauber {
+    x: f64 // byte 0
+    y: f64 // 8
+    vx: f64 // 16
+    vy: f64 // 24
+    gx: f64 // 32, where she is flying to
+    gy: f64 // 40
+    eye: f64 // 48, 0 to 1: at 1 she has found the orb weaver
+    state: u32 // 56
+    left: u32 // 60, ticks left in this state
+    visits: u32 // 64
+    due: u32 // 68, tick of the day she next comes, or NONE
+    locked: u32 // 72, ticks since she found the orb weaver
+    spare: u32 // 76
+}
+
+pub fn Dauber.new() -> Dauber {
+    Dauber { x: 9.0, y: 0.0, vx: 0.0, vy: 0.0, gx: 0.0, gy: 0.0, eye: 0.0, state: QUIET, left: 0, visits: 0, due: NONE, locked: 0, spare: 0 }
+}
+
+/// Steer toward her goal. Returns how far off it is.
+fn Dauber.fly(mut d: Dauber, speed: f64) -> f64 {
+    let dx = d.gx - d.x
+    let dy = d.gy - d.y
+    let gap = std.f64.sqrt(dx * dx + dy * dy)
+    let s = speed / std.f64.max(gap, 0.02)
+    d.vx += (dx * s - d.vx) * 0.09
+    d.vy += (dy * s - d.vy) * 0.09
+    d.x += d.vx * DT
+    d.y += d.vy * DT
+    gap
+}
+
+fn Dauber.leave(mut d: Dauber) {
+    d.state = GOING
+    d.left = 420
+    d.eye = 0.0
+    d.gx = if d.x < 0.0 { -5.0 } else { 5.0 }
+    d.gy = -1.6
+}
+
+/// Pick the next spot to look over: around the middle, where spiders sit, or below the web, where they drop.
+fn look_over(mut l: Life, nodes: [Node]) {
+    let h = l.hub.to_u64()
+    let wide = if l.pick(100) < 45 { 0.3 } else { 0.85 } * SIZE_SCALE[l.size.to_u64()]
+    let below = l.pick(100) < 45
+    if below {
+        // A spider's line leads down to her.
+        let hanging = l.w.mode == ON_LINE
+        l.m.gx = if hanging { l.w.x } else { nodes[h].x } + l.range(-0.3, 0.3)
+        l.m.gy = if hanging { l.w.y } else { nodes[h].y + 0.75 * l.high() } + l.range(-0.3, 0.3)
+        return
+    }
+    l.m.gx = nodes[h].x + l.range(0.0 - wide, wide) / l.high()
+    l.m.gy = nodes[h].y + l.range(0.0 - wide, wide) * l.high()
+}
+
+/// One tick of her visit. Returns true if she stings the orb weaver.
+pub fn seek(mut l: Life, nodes: [Node]) -> bool {
+    if l.m.state == QUIET {
+        // One hunter at a time, and none in the last of the light.
+        if l.phase != DAY || l.m.due == NONE || l.clock < l.m.due || l.clock + 2700 > DAY_TICKS { return false }
+        if l.bird != AWAY || l.bird_left < 360 || l.p.state != GONE { return false }
+        l.m.state = COMING
+        l.m.left = 1200
+        l.m.visits += 1
+        l.m.x = if l.pick(2) == 0 { -4.2 } else { 4.2 }
+        l.m.y = l.range(-1.2, -0.2)
+        l.m.vx = 0.0
+        l.m.vy = 0.0
+        l.m.eye = 0.0
+        l.m.due = if l.m.visits < DAUBER_VISITS[l.stage()] { l.clock + (l.range(44.0, 62.0) * 120.0).to_u32() } else { NONE }
+        look_over(mut l, nodes)
+        return false
+    }
+    if l.m.left > 0 { l.m.left -= 1 }
+    if l.m.state == GOING {
+        let _ = l.m.fly(2.0)
+        if l.m.left == 0 { l.m.state = QUIET }
+        return false
+    }
+    if l.phase != DAY {
+        l.m.leave()
+        return false
+    }
+    let hidden = l.in_leaf(nodes)
+    let dx = l.w.x - l.m.x
+    let dy = l.w.y - l.m.y
+    let gap = std.f64.sqrt(dx * dx + dy * dy)
+    if l.m.state == CHASING {
+        if hidden || l.m.left == 0 {
+            // She has lost her, and looks around a little longer.
+            l.m.state = SEARCHING
+            l.m.left = 480
+            l.m.eye = 0.0
+            look_over(mut l, nodes)
+            return false
+        }
+        l.m.locked += 1
+        l.m.gx = l.w.x
+        l.m.gy = l.w.y
+        if l.m.locked < LOCK_TICKS {
+            l.m.vx = l.m.vx * 0.9
+            l.m.vy = l.m.vy * 0.9
+            return false
+        }
+        let _ = l.m.fly(CHASE_SPEED)
+        return gap < STING_REACH
+    }
+    let there = l.m.fly(if l.m.state == COMING { 1.5 } else { SEARCH_SPEED })
+    if there < 0.12 { look_over(mut l, nodes) }
+    if l.m.state == COMING {
+        let mx = l.m.x - nodes[l.hub.to_u64()].x
+        if mx * mx < 1.0 || l.m.left == 0 {
+            l.m.state = SEARCHING
+            l.m.left = 1200 + l.pick(600)
+        }
+        return false
+    }
+    let busy = l.w.moving == 1 || l.shaking == 1 || (l.doing != IDLE && l.work > 0)
+    let rate = if hidden || gap > SIGHT { -0.12 } else { if busy { SEES_MOVING } else { SEES_STILL } * ZIGZAG[l.size.to_u64()] * (1.0 + 0.1 * l.late()) }
+    l.m.eye = std.f64.max(0.0, std.f64.min(1.0, l.m.eye + rate * DT))
+    if l.m.eye >= 1.0 {
+        l.m.state = CHASING
+        l.m.left = 600
+        l.m.locked = 0
+        return false
+    }
+    if l.m.left == 0 { l.m.leave() }
+    false
+}

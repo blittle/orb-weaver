@@ -1,0 +1,99 @@
+namespace orbweaver
+
+@export("web_node_count")
+pub fn web_node_count() -> u32 { SMALL_NODES.to_u32() }
+
+@export("web_thread_count")
+pub fn web_thread_count() -> u32 { SMALL_THREADS.to_u32() }
+
+@export("web_node_bytes")
+pub fn web_node_bytes() -> u32 { std.mem.size_of<Node>().to_u32() }
+
+@export("web_thread_bytes")
+pub fn web_thread_bytes() -> u32 { std.mem.size_of<Thread>().to_u32() }
+
+@export("web_build")
+pub fn web_build(mut nodes: [Node], mut threads: [Thread], stiffness: f64, limit: f64) -> bool {
+    build_small_web(mut nodes, mut threads, Silk { stiffness, limit })
+}
+
+@export("web_set_load")
+pub fn web_set_load(mut nodes: [Node], node: u32, load: f64) -> bool { set_load(mut nodes, node, load) }
+
+/// Advance up to MAX_TICKS_PER_CALL ticks and return how many ran.
+@export("web_step")
+pub fn web_step(mut nodes: [Node], mut threads: [Thread], ticks: u32) -> u32 {
+    let n = std.num.min(ticks, MAX_TICKS_PER_CALL)
+    for _ in 0..n { tick_web(mut nodes, mut threads) }
+    n
+}
+
+/// Hash every tick of a fixed run: settle, hold, overload, then unload.
+@export("check_web")
+pub fn check_web() -> u64 { web_scenario_hash() }
+
+@export("spider_max_nodes")
+pub fn spider_max_nodes() -> u32 { MAX_NODES.to_u32() }
+
+@export("spider_max_threads")
+pub fn spider_max_threads() -> u32 { MAX_THREADS.to_u32() }
+
+@export("spider_build")
+pub fn spider_build(mut nodes: [Node], mut threads: [Thread], mut out: Summary, seed: u32, stiffness: f64, limit: f64, spacing: f64) -> bool {
+    spin_into(mut nodes, mut threads, Recipe { seed, silk: Silk { stiffness, limit }, spacing }, mut out)
+}
+
+@export("web_nudge")
+pub fn web_nudge(mut nodes: [Node], node: u32, dx: f64, dy: f64) -> bool { nudge(mut nodes, node, dx, dy) }
+
+@export("check_spider")
+pub fn check_spider() -> u64 { spider_hash() }
+
+@export("world_bytes")
+pub fn world_bytes() -> u32 { std.mem.size_of<World>().to_u32() }
+
+@export("prey_bytes")
+pub fn prey_bytes() -> u32 { std.mem.size_of<Prey>().to_u32() }
+
+@export("move_bytes")
+pub fn move_bytes() -> u32 { std.mem.size_of<Move>().to_u32() }
+
+@export("max_prey")
+pub fn max_prey() -> u32 { MAX_PREY.to_u32() }
+
+@export("max_moves")
+pub fn max_moves() -> u32 { MAX_MOVES.to_u32() }
+
+@export("world_start")
+pub fn world_start(mut w: World, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], seed: u32, stiffness: u32, limit: u32, spacing: u32) -> bool {
+    start(mut w, mut nodes, mut threads, mut prey, seed, stiffness, limit, spacing)
+}
+
+@export("world_rewind")
+pub fn world_rewind(mut w: World, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey]) -> bool {
+    rewind(mut w, mut nodes, mut threads, mut prey)
+}
+
+@export("world_throw")
+pub fn world_throw(mut w: World, prey: [Prey], mut moves: [Move], side: u32, kind: u32, height: i32, angle: i32, power: u32) -> u32 {
+    throw_prey(mut w, prey, mut moves, side, kind, height, angle, power)
+}
+
+/// Advance up to MAX_TICKS_PER_CALL ticks and return how many ran.
+@export("world_step")
+pub fn world_step(mut w: World, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], moves: [Move], ticks: u32) -> u32 {
+    let n = std.num.min(ticks, MAX_TICKS_PER_CALL)
+    for _ in 0..n { step(mut w, mut nodes, mut threads, mut prey, moves) }
+    n
+}
+
+@export("world_hash")
+pub fn world_hash(w: World, nodes: [Node], threads: [Thread], prey: [Prey]) -> u64 { hash_world(w, nodes, threads, prey) }
+
+@export("check_prey")
+pub fn check_prey() -> u64 { prey_hash() }
+
+@export("aim_path")
+pub fn aim_path(mut out: [f64], side: u32, kind: u32, height: i32, angle: i32, power: u32) -> u32 {
+    aim(mut out, side, kind, height, angle, power)
+}

@@ -1,0 +1,253 @@
+namespace orbweaver
+
+// These tests take a plain seed and use the spider's own random numbers,
+// so they run as compiled code. Blood's interpreter is too slow for whole rounds.
+
+fn rng_for(seed: u64) -> Rng { Rng.new((seed % 1000003).to_u32()) }
+
+fn draw_game(mut r: Rng) -> Game {
+    Game.new(r.next(), 25 + r.pick(376), 50 + r.pick(351), 60 + r.pick(81))
+}
+
+fn random_throw(mut g: Game, mut r: Rng) -> u32 {
+    g.throw(r.pick(2), r.pick(3), r.pick(301).to_i32() - 150, r.pick(151).to_i32() - 75, 1 + r.pick(100))
+}
+
+fn active(g: Game) -> u32 {
+    let n: u32 = 0
+    for i in 0..g.prey.len() { if g.prey[i].state != EMPTY { n += 1 } }
+    n
+}
+
+test "a prey round matches between builds bit for bit" {
+    assert prey_hash() == 18151890195912470961
+}
+
+test "the shared records have the documented sizes" {
+    assert std.mem.size_of<World>() == 64
+    assert std.mem.size_of<Prey>() == 280
+    assert std.mem.size_of<Move>() == 24
+}
+
+test "a slow gnat sticks and scores without breaking anything" {
+    let g = Game.new(77, 100, 100, 75)
+    g.run(120)
+    assert g.throw(0, GNAT, -10, 5, 40) == OK
+    g.run(1200)
+    assert g.world.caught == 1 && g.world.score == 1
+    assert g.world.broken == 0 && g.world.escaped == 0
+    assert g.prey[0].state == CAUGHT && g.prey[0].bonds() > 0
+}
+
+test "heavier prey does more damage, and only fast beetles break through" {
+    let broken: [u32; 3] = [0; 3]
+    let through: [u32; 3] = [0; 3]
+    for seed in 1..=12 {
+        for kind in 0..3 {
+            let g = Game.new(seed.to_u32() * 77, 100, 100, 75)
+            g.run(120)
+            assert g.throw(0, kind.to_u32(), -10, 5, 100) == OK
+            let far: f64 = -9.0
+            for _ in 0..48 {
+                g.run(10)
+                if g.prey[0].state != EMPTY { far = std.f64.max(far, g.prey[0].x) }
+            }
+            broken[kind] += g.world.broken
+            if g.world.escaped == 1 && far > 1.5 { through[kind] += 1 }
+        }
+    }
+    assert broken[0] < broken[1] && broken[1] < broken[2]
+    assert through[0] == 0 && through[2] > 0
+}
+
+/// One upright radius between two anchors at x = 0.
+fn post() -> Web {
+    let nodes: Vec<Node> = [Node.at(0.0, -0.5, 1), Node.at(0.0, 0.5, 1)]
+    let threads: Vec<Thread> = []
+    threads.push(Thread.between(nodes, 0, 1, RADIAL, Silk {}))
+    Web { nodes, threads }
+}
+
+/// Send prey at the post from the left and return its final sideways speed.
+fn hit_post(mut w: Web, kind: u32, speed: f64) -> f64 {
+    let p = Prey.of(kind, -0.3, 0.0, speed, 0.0)
+    let dt = DT / SUBSTEPS.to_f64()
+    for _ in 0..1000 {
+        gather_forces(mut w.nodes, mut w.threads)
+        press(mut p, mut w.nodes, mut w.threads)
+        move_nodes(mut w.nodes, dt)
+        p.advance(dt)
+    }
+    p.vx
+}
+
+test "prey bounces off a radius, or snaps it when heavy and fast" {
+    let light = post()
+    let back = hit_post(mut light, GNAT, 3.0)
+    assert back < -0.5 && back > -3.0
+    assert light.threads[0].broken == 0
+    let heavy = post()
+    assert hit_post(mut heavy, BEETLE, 12.0) > 0.0
+    assert heavy.threads[0].broken == 1
+}
+
+test "prey flies past the frame untouched" {
+    let w = post()
+    w.threads[0].kind = FRAME
+    assert hit_post(mut w, GNAT, 3.0) == 3.0
+    assert w.threads[0].broken == 0
+}
+
+@tag("prey")
+test "prey and web push on each other equally" (seed: u64) {
+    let r = rng_for(seed)
+    let g = draw_game(mut r)
+    let touched = false
+    for _ in 0..4 {
+        assert g.throw(r.pick(2), r.pick(3), r.pick(60).to_i32() - 40, r.pick(20).to_i32() - 5, 20 + r.pick(80)) == OK
+        for _ in 0..60 {
+            g.run(1)
+            // Clear the web's forces, so only the push from prey remains.
+            for i in 0..g.nodes.len() {
+                g.nodes[i].fx = 0.0
+                g.nodes[i].fy = 0.0
+            }
+            let fx: f64 = 0.0
+            let fy: f64 = 0.0
+            for i in 0..g.prey.len() {
+                if g.prey[i].state != EMPTY {
+                    press(mut g.prey[i], mut g.nodes, mut g.threads)
+                    fx += g.prey[i].fx
+                    fy += g.prey[i].fy - GRAVITY * g.prey[i].mass
+                    if g.prey[i].fx != 0.0 { touched = true }
+                }
+            }
+            for i in 0..g.nodes.len() {
+                fx += g.nodes[i].fx
+                fy += g.nodes[i].fy
+            }
+            assert near(fx, 0.0, 0.000001) && near(fy, 0.0, 0.000001)
+        }
+    }
+    assert touched
+}
+
+@tag("prey")
+test "a replay ends in exactly the same state" (seed: u64) {
+    let r = rng_for(seed)
+    let g = draw_game(mut r)
+    for _ in 0..8 {
+        let _ = random_throw(mut g, mut r)
+        // Sometimes throw twice on the same tick.
+        if r.pick(3) == 0 { let _ = random_throw(mut g, mut r) }
+        g.run(1 + r.pick(60))
+    }
+    let end = g.world.tick
+    let want = g.hash()
+    let moves = g.world.moves
+
+    // Rebuild from only the settings and the log, as a shared round would.
+    let copy = Game.new(g.world.seed, g.world.stiffness, g.world.limit, g.world.spacing)
+    for i in 0..moves.to_u64() { copy.moves[i] = g.moves[i] }
+    copy.world.moves = moves
+    // Different batch sizes must not matter.
+    while copy.world.tick < end { copy.run(std.num.min(7, end - copy.world.tick)) }
+    assert copy.hash() == want
+    assert copy.world.applied == moves
+}
+
+@tag("prey")
+test "random rounds stay finite, and every prey is accounted for" (seed: u64) {
+    let r = rng_for(seed)
+    let g = draw_game(mut r)
+    let was: Vec<u32> = Vec.filled<u32>(g.threads.len(), 0)
+    for _ in 0..300 {
+        if r.pick(12) == 0 { let _ = random_throw(mut g, mut r) }
+        g.run(1)
+        assert g.world.applied == g.world.moves
+        assert g.world.moves == g.world.escaped + active(g)
+        let score: u32 = 0
+        for i in 0..g.prey.len() {
+            if g.prey[i].state != EMPTY {
+                assert std.f64.is_finite(g.prey[i].x) && std.f64.is_finite(g.prey[i].y)
+                assert std.f64.is_finite(g.prey[i].vx) && std.f64.is_finite(g.prey[i].vy)
+            }
+            if g.prey[i].state == CAUGHT { score += silk_value(g.prey[i].kind) }
+        }
+        assert score == g.world.score
+        for i in 0..g.threads.len() {
+            assert g.threads[i].broken >= was[i] && g.threads[i].tension >= 0.0
+            if g.threads[i].broken == 1 { assert g.threads[i].tension == 0.0 }
+            was[i] = g.threads[i].broken
+        }
+    }
+}
+
+test "bad throws are refused and leave the round unchanged" {
+    let g = Game.new(5, 100, 100, 75)
+    let before = g.hash()
+    assert g.throw(2, GNAT, 0, 0, 50) == BAD_THROW
+    assert g.throw(0, 3, 0, 0, 50) == BAD_THROW
+    assert g.throw(0, GNAT, 151, 0, 50) == BAD_THROW
+    assert g.throw(0, GNAT, -151, 0, 50) == BAD_THROW
+    assert g.throw(0, GNAT, 0, 76, 50) == BAD_THROW
+    assert g.throw(0, GNAT, 0, 0, 0) == BAD_THROW
+    assert g.throw(0, GNAT, 0, 0, 101) == BAD_THROW
+    assert g.world.moves == 0 && g.hash() == before
+    for _ in 0..MAX_PREY { assert g.throw(0, GNAT, 0, 0, 50) == OK }
+    assert g.throw(0, GNAT, 0, 0, 50) == TOO_MANY_PREY
+    g.world.moves = MAX_MOVES.to_u32()
+    g.world.applied = MAX_MOVES.to_u32()
+    assert g.throw(0, GNAT, 0, 0, 50) == LOG_FULL
+}
+
+test "a replay cannot be changed until it has caught up" {
+    let g = Game.new(5, 100, 100, 75)
+    g.run(10)
+    assert g.throw(0, GNAT, 0, 0, 50) == OK
+    g.run(10)
+    let w = big_arrays()
+    let world = g.world
+    assert rewind(mut world, mut w.nodes, mut w.threads, mut g.prey)
+    assert world.tick == 0 && world.moves == 1 && world.applied == 0
+    assert throw_prey(mut world, g.prey, mut g.moves, 0, GNAT, 0, 0, 50) == REPLAYING
+    assert world.moves == 1
+}
+
+fn big_arrays() -> Web {
+    let small = spin(Recipe { seed: 5 })
+    let w = Web { nodes: [], threads: [] }
+    for _ in 0..MAX_NODES { w.nodes.push(Node.at(0.0, 0.0, 0)) }
+    for _ in 0..MAX_THREADS { w.threads.push(small.web.threads[0].clone()) }
+    w
+}
+
+test "bad settings are refused and leave the round unchanged" {
+    let g = Game.new(5, 100, 100, 75)
+    let w = big_arrays()
+    let before = g.hash()
+    assert !start(mut g.world, mut w.nodes, mut w.threads, mut g.prey, 5, 24, 100, 75)
+    assert !start(mut g.world, mut w.nodes, mut w.threads, mut g.prey, 5, 401, 100, 75)
+    assert !start(mut g.world, mut w.nodes, mut w.threads, mut g.prey, 5, 100, 49, 75)
+    assert !start(mut g.world, mut w.nodes, mut w.threads, mut g.prey, 5, 100, 100, 59)
+    assert !start(mut g.world, mut w.nodes, mut w.threads, mut g.prey, 5, 100, 100, 141)
+    // The page and the core must agree on the version before replaying a log.
+    let old = World { version: 0, ..g.world }
+    assert !rewind(mut old, mut w.nodes, mut w.threads, mut g.prey)
+    assert g.hash() == before
+    assert start(mut g.world, mut w.nodes, mut w.threads, mut g.prey, 5, 25, 50, 60)
+    assert start(mut g.world, mut w.nodes, mut w.threads, mut g.prey, 5, 400, 400, 140)
+}
+
+test "the aiming preview matches the real flight" {
+    let g = Game.new(5, 100, 100, 75)
+    let path: [f64; 8] = [0.0; 8]
+    assert aim(mut path, 1, MOTH, -120, 30, 60) == 4
+    assert g.throw(1, MOTH, -120, 30, 60) == OK
+    for i in 1..4 {
+        g.run(AIM_TICKS)
+        assert g.prey[0].bonds() == 0
+        assert g.prey[0].x == path[i * 2] && g.prey[0].y == path[i * 2 + 1]
+    }
+    assert aim(mut path, 1, MOTH, -120, 90, 60) == 0
+}

@@ -1,0 +1,123 @@
+namespace orbweaver
+
+// How her last day ends. One of three things kills her however well she plays: a sudden hard freeze,
+// a drought, or a Chinese mantis. Each begins late in the afternoon and leaves time to lay a last clutch.
+
+pub const FREEZE: u32 = 0
+pub const DROUGHT: u32 = 1
+pub const INVADER: u32 = 2
+
+pub const FROZEN: u32 = 6
+pub const PARCHED: u32 = 7
+/// A Chinese mantis caught her.
+pub const SEIZED: u32 = 8
+
+/// After this tick of the last day no other hunter comes.
+pub const LULL: u32 = 12600
+/// When the ending begins, and the latest it can.
+pub const WANE_FROM: u32 = 15000
+pub const WANE_BY: u32 = 17400
+/// Ticks until the cold stops her. Her leaf holds it off a little.
+pub const FREEZE_TICKS: f64 = 4600.0
+pub const LEAF_WARMTH: f64 = 0.75
+/// Energy the drought takes in a second at first, and how much more each second after that.
+pub const THIRST: f64 = 0.3
+pub const THIRST_GROWS: f64 = 0.14
+pub const LEAF_SHADE: f64 = 0.8
+/// Ticks until the mantis stops stalking and rushes.
+pub const RUSH_TICKS: u32 = 5400
+pub const SEIZE_REACH: f64 = 0.42
+pub const SEIZE_TICKS: u32 = 36
+
+/// Make this her last day. Only before the first tick.
+pub fn make_last(mut l: Life, which: u32) -> bool {
+    if l.tick != 0 || l.phase != BUILDING || which > INVADER { return false }
+    l.last = which + 1
+    true
+}
+
+pub fn Life.ends_by(l: Life, which: u32) -> bool { l.waned > 0 && l.last == which + 1 }
+/// Nothing else hunts her once her last afternoon is well along.
+pub fn Life.lull(l: Life) -> bool { l.last != 0 && (l.phase == DUSK || (l.phase == DAY && l.clock >= LULL)) }
+/// How far the cold has come, from 0 to 1.
+pub fn Life.cold(l: Life) -> f64 { if l.ends_by(FREEZE) { std.f64.min(1.0, l.chill) } else { 0.0 } }
+pub fn Life.last_fate(l: Life) -> u32 { FROZEN + l.last - 1 }
+
+/// Advance the ending by one tick. Returns true when it has killed her.
+pub fn wane(mut l: Life, nodes: [Node], mut threads: [Thread], mut prey: [Prey]) -> bool {
+    if l.last == 0 || !l.lull() { return false }
+    if l.waned == 0 {
+        l.p.due = NONE
+        l.m.due = NONE
+        l.s.due = NONE
+        let clear = l.bird == AWAY && l.p.state == GONE && l.m.state == QUIET && l.s.state == ABSENT
+        if l.phase == DAY && (l.clock < WANE_FROM || (!clear && l.clock < WANE_BY)) { return false }
+        l.chill = 0.0
+        // Anything still about leaves at once.
+        l.p.state = GONE
+        l.s.state = ABSENT
+        if l.m.state != QUIET { l.m.leave() }
+        if l.bird != AWAY {
+            l.bird = LEAVING
+            l.bird_left = LEAVE_TICKS
+        }
+        if l.last == INVADER + 1 {
+            // It comes from across the web, in plain view of her leaf. Portia is gone for good, so it uses her place.
+            let f = l.leaf.to_u64()
+            l.p.w = Walker.new()
+            l.p.w.x = if nodes[f].x < nodes[l.hub.to_u64()].x { 3.3 / l.high() } else { -3.3 / l.high() }
+            l.p.w.y = nodes[f].y - 0.25
+            l.p.left = 0
+        }
+    }
+    l.waned += 1
+    let hidden = l.in_leaf(nodes)
+    if l.last == FREEZE + 1 {
+        let before = l.chill
+        l.chill += if hidden { LEAF_WARMTH } else { 1.0 } / FREEZE_TICKS
+        // Flying insects drop out of the cold air.
+        if before < 0.4 && l.chill >= 0.4 {
+            for i in 0..prey.len() {
+                if prey[i].is_out() && prey[i].side == NOBODY_THREW {
+                    prey[i].clear = 2
+                    prey[i].goal_x = prey[i].x
+                    prey[i].goal_y = 7.0
+                }
+            }
+        }
+        return l.chill >= 1.0
+    }
+    if l.last == DROUGHT + 1 {
+        let much = THIRST + THIRST_GROWS * l.waned.to_f64() * DT
+        l.energy -= much * DT * if hidden { LEAF_SHADE } else { 1.0 }
+        return false
+    }
+    l.advance(nodes, mut threads)
+}
+
+/// The mantis creeps toward her wherever she is, then strikes. Returns true when it has her.
+fn Life.advance(mut l: Life, nodes: [Node], mut threads: [Thread]) -> bool {
+    let dx = l.w.x - l.p.w.x
+    let dy = l.w.y - l.p.w.y
+    let gap = std.f64.sqrt(dx * dx + dy * dy)
+    if l.p.left > 0 {
+        l.p.left -= 1
+        if l.p.left > 0 { return false }
+        if gap < SEIZE_REACH * 1.45 {
+            tear_hole(nodes, mut threads, l.w.x, l.w.y)
+            return true
+        }
+        return false
+    }
+    if gap < SEIZE_REACH {
+        l.p.left = SEIZE_TICKS
+        return false
+    }
+    let t = l.waned.to_f64() * DT
+    // It rocks as it walks, like a leaf in the breeze.
+    let pace = (0.05 + 0.003 * t) * (1.0 + 0.8 * std.f64.sin(t * 2.4))
+    if l.waned > RUSH_TICKS { pace = 1.9 }
+    l.p.w.x += dx / gap * pace * DT
+    l.p.w.y += dy / gap * pace * DT
+    false
+}

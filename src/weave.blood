@@ -1,0 +1,208 @@
+namespace orbweaver
+
+// The web of the single-player day. Threads are listed in the order she lays them: frame
+// from the top, spokes from the hub outward, a wide temporary spiral, the sticky spiral
+// from the outside in, and last the signal thread to her leaf. The branches come first.
+
+pub const SMALL: u32 = 0
+pub const LARGE: u32 = 2
+/// Web radius by size, compared with a web from `spin`.
+pub const SIZE_SCALE: [f64; 3] = [0.62, 0.8, 1.0]
+/// Gap between sticky turns by size, as a share of the radius. The real gap stays similar.
+pub const SIZE_SPACING: [f64; 3] = [0.1, 0.082, 0.07]
+
+pub struct Weave { web: Web, hub: u32, leaf: u32, first: u32 }
+
+fn stretch(nodes: [Node], a: u32, b: u32, kind: u32) -> Thread {
+    let t = Thread.between(nodes, a, b, RADIAL, Silk {})
+    t.kind = kind
+    t
+}
+
+/// Turn a thread around, so it is laid from the other end.
+fn Thread.flipped(t: Thread) -> Thread {
+    let f = t.clone()
+    f.a = t.b
+    f.b = t.a
+    f
+}
+
+/// Move a web and its branches so that they sit in the middle of the view.
+fn center(mut nodes: Vec<Node>) {
+    let left = 99.0
+    let right = -99.0
+    let top = 99.0
+    let bottom = -99.0
+    for i in 0..nodes.len() {
+        left = std.f64.min(left, nodes[i].x)
+        right = std.f64.max(right, nodes[i].x)
+        top = std.f64.min(top, nodes[i].y)
+        bottom = std.f64.max(bottom, nodes[i].y)
+    }
+    for i in 0..nodes.len() {
+        nodes[i].x = nodes[i].x - (left + right) / 2.0
+        nodes[i].y = nodes[i].y - (top + bottom) / 2.0
+    }
+}
+
+/// `tall` is how much higher than wide she builds, from 1 to TALLEST. Anything under TALLER is round.
+pub fn weave(seed: u32, size: u32, tall: f64) -> Weave {
+    let upright = tall >= TALLER
+    let round = spin(Recipe { seed, spacing: SIZE_SPACING[size.to_u64()] })
+    let oval = spin_tall(seed, SIZE_SPACING[size.to_u64()], std.f64.max(tall, TALLER))
+    let planned = if upright { oval.web.nodes.clone() } else { round.web.nodes.clone() }
+    let r = Rng.new(seed ^ 90001)
+    let scale = SIZE_SCALE[size.to_u64()]
+    let nodes: Vec<Node> = []
+    for i in 0..planned.len() {
+        let n = planned[i].clone()
+        n.x = n.x * scale
+        n.y = n.y * scale
+        n.owner = 0
+        nodes.push(move n)
+    }
+    let hub = if upright { oval.hub } else { round.summary.hub }
+    let corners: u32 = 0
+    for i in 0..nodes.len() { corners += nodes[i].pinned }
+    let out: Vec<Thread> = []
+
+    // Branches join neighboring anchors, except across the widest gap at the bottom.
+    let open: u32 = 0
+    let lowest = -99.0
+    for j in 0..corners {
+        let k = (j + 1) % corners
+        let y = nodes[j.to_u64()].y + nodes[k.to_u64()].y
+        if y > lowest {
+            lowest = y
+            open = j
+        }
+    }
+    let hx = nodes[hub.to_u64()].x
+    let hy = nodes[hub.to_u64()].y
+    let side = if r.pick(2) == 0 { -1.0 } else { 1.0 }
+    // The leaf hangs off the branch at about two or ten o'clock.
+    let lx = side * if upright { 0.62 } else { 0.88 }
+    let ly = if upright { -0.78 } else { -0.48 }
+    let best = -9.0
+    let from: u32 = 0
+    for step in 1..corners {
+        let j = (open + step) % corners
+        let k = (j + 1) % corners
+        let ax = nodes[j.to_u64()].x - hx
+        let ay = nodes[j.to_u64()].y - hy
+        let bx = nodes[k.to_u64()].x - hx
+        let by = nodes[k.to_u64()].y - hy
+        let ra = std.f64.sqrt(ax * ax + ay * ay)
+        let rb = std.f64.sqrt(bx * bx + by * by)
+        let at = j
+        for m in 1..=3 {
+            let next = k
+            if m < 3 {
+                let v = m.to_f64() / 3.0
+                let dx = ax / ra * (1.0 - v) + bx / rb * v
+                let dy = ay / ra * (1.0 - v) + by / rb * v
+                let d = std.f64.sqrt(dx * dx + dy * dy)
+                let reach = ra * (1.0 - v) + rb * v + r.range(0.04, 0.16)
+                let px = hx + dx / d * reach
+                let py = hy + dy / d * reach
+                if upright {
+                    // The branch stays close to an upright web, bowing out only a little.
+                    let bow = r.range(0.05, 0.11)
+                    px = hx + ax * (1.0 - v) + bx * v + dx / d * bow
+                    py = hy + ay * (1.0 - v) + by * v + dy / d * bow
+                }
+                next = nodes.len().to_u32()
+                nodes.push(silk_node(px, py, 0.05, 1))
+                let match_leaf = dx / d * lx + dy / d * ly
+                if match_leaf > best {
+                    best = match_leaf
+                    from = next
+                }
+            }
+            out.push(stretch(nodes, at, next, TWIG))
+            at = next
+        }
+    }
+    let fx = nodes[from.to_u64()].x
+    let fy = nodes[from.to_u64()].y
+    let leaf = nodes.len().to_u32()
+    nodes.push(silk_node(fx + side * if upright { 0.06 } else { 0.2 }, fy + 0.12, 0.05, 1))
+    out.push(stretch(nodes, from, leaf, TWIG))
+    let first = out.len().to_u32()
+    if upright { center(mut nodes) }
+
+    // Sides of the frame, then the anchor line at the far end of each.
+    let top: u32 = 0
+    let highest = 99.0
+    for j in 0..corners {
+        let y = nodes[(corners + j).to_u64()].y + nodes[(corners + (j + 1) % corners).to_u64()].y
+        if y < highest {
+            highest = y
+            top = j
+        }
+    }
+    let old = if upright { oval.web.threads.clone() } else { round.web.threads.clone() }
+    let scaled: Vec<Thread> = []
+    for i in 0..old.len() { scaled.push(Thread.between(nodes, old[i].a, old[i].b, old[i].kind, Silk {})) }
+    out.push(scaled[top.to_u64()].clone())
+    for step in 0..corners {
+        let want = (top + step) % corners
+        let here: u32 = 0
+        let begun = false
+        for i in corners.to_u64()..scaled.len() {
+            if scaled[i].kind == FRAME {
+                if scaled[i].a < corners * 2 {
+                    if begun { here += 1 }
+                    begun = true
+                }
+                if here == want { out.push(scaled[i].clone()) }
+            }
+        }
+        if step + 1 < corners { out.push(scaled[((want + 1) % corners).to_u64()].flipped()) }
+    }
+
+    let spokes: u32 = 0
+    let i: u64 = 0
+    while i < scaled.len() {
+        if scaled[i].kind == RADIAL {
+            let end = i
+            while scaled[end].b != hub { end += 1 }
+            let k = end + 1
+            while k > i {
+                k -= 1
+                out.push(scaled[k].flipped())
+            }
+            spokes += 1
+            i = end
+        }
+        i += 1
+    }
+
+    // Three times as wide as the sticky spiral, from the hub outward.
+    if upright {
+        for i in 0..oval.temp.len() { out.push(stretch(nodes, oval.temp[i].a, oval.temp[i].b, TEMP)) }
+    } else {
+        let base = hub + 1
+        let crossings = round.summary.nodes - base
+        let s = crossings - 1
+        let turned: u32 = 0
+        while s > spokes * 2 {
+            turned += 1
+            let next = s - 1
+            if turned % (spokes / 2) == 0 { next -= spokes }
+            let t = stretch(nodes, base + s, base + next, TEMP)
+            out.push(move t)
+            s = next
+        }
+    }
+    for i in 0..scaled.len() { if scaled[i].kind == SPIRAL { out.push(scaled[i].clone()) } }
+    let signal = stretch(nodes, hub, leaf, SIGNAL)
+    // Long and slack enough never to pull the web about, and hard to break.
+    signal.rest = signal.rest * 1.01
+    signal.goal = signal.rest
+    signal.limit = 3.0
+    signal.stiffness = signal.stiffness * 0.2
+    out.push(move signal)
+    for i in 0..out.len() { out[i].owner = 0 }
+    Weave { web: Web { nodes, threads: out }, hub, leaf, first }
+}

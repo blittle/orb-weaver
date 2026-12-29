@@ -1,0 +1,85 @@
+namespace orbweaver
+
+// Expected hashes come from tools/reference.mjs, a separate JavaScript version.
+test "trajectory matches the reference bit for bit" {
+    assert trajectory_hash(2400) == 1324889821029940565
+}
+
+test "sqrt matches the reference bit for bit" {
+    assert sqrt_hash(10000) == 6366863041235328601
+}
+
+test "sqrt handles special values" {
+    assert std.f64.sqrt(0.0) == 0.0
+    assert std.f64.sqrt(2.25) == 1.5
+    assert std.f64.to_bits(std.f64.sqrt(2.0)) == 4609047870845172685
+    assert std.f64.is_nan(std.f64.sqrt(-1.0))
+    assert std.f64.sqrt(std.f64.INFINITY) == std.f64.INFINITY
+}
+
+/// A value in lo..=hi, on a grid of 1000 steps.
+fn between(mut t: std.Tape, lo: f64, hi: f64) -> f64 {
+    lo + (hi - lo) * (t.pick(1001).to_f64() / 1000.0)
+}
+
+/// Damping is 0.2 to 1 times critical, so every draw should settle.
+fn draw_spring(mut t: std.Tape) -> Spring {
+    let mass = between(mut t, 0.5, 2.0)
+    let stiffness = between(mut t, 10.0, 400.0)
+    let ratio = between(mut t, 0.2, 1.0)
+    Spring {
+        ax: between(mut t, -5.0, 5.0)
+        ay: between(mut t, -5.0, 5.0)
+        x: between(mut t, 6.0, 9.0)
+        y: between(mut t, -9.0, 9.0)
+        vx: 0.0
+        vy: 0.0
+        rest: between(mut t, 0.5, 4.0)
+        stiffness
+        damping: ratio * 2.0 * std.f64.sqrt(stiffness * mass)
+        mass
+    }
+}
+
+test "a spring settles at its rest length" (seed: u64, mut t: std.Tape) {
+    let s = draw_spring(mut t)
+    for _ in 0..7200 { s.tick() }
+    assert std.f64.is_finite(s.x) && std.f64.is_finite(s.y)
+    let miss = s.length() - s.rest
+    assert miss < 0.000001 && miss > -0.000001
+}
+
+test "energy never climbs far above its start and dies away" (seed: u64, mut t: std.Tape) {
+    let s = draw_spring(mut t)
+    let start = s.energy()
+    for _ in 0..7200 {
+        s.tick()
+        assert s.energy() <= start * 1.05 + 0.000000001
+    }
+    assert s.energy() <= start * 0.000001 + 0.000000001
+}
+
+test "a spring at rest stays exactly at rest" {
+    let s = Spring { x: 1.0, y: 0.0, ..Spring.demo() }
+    for _ in 0..1000 { s.tick() }
+    assert s.x == 1.0 && s.y == 0.0 && s.vx == 0.0 && s.vy == 0.0
+}
+
+test "a mass sitting on its anchor stays finite" {
+    let s = Spring { x: 0.0, y: 0.0, ..Spring.demo() }
+    for _ in 0..1000 { s.tick() }
+    assert std.f64.is_finite(s.x) && std.f64.is_finite(s.y)
+}
+
+test "splitting ticks between calls changes nothing" {
+    let a = Spring.demo()
+    let b = Spring.demo()
+    let _ = spring_step(mut a, 100)
+    for _ in 0..10 { let _ = spring_step(mut b, 10) }
+    assert a.hash(HASH_START) == b.hash(HASH_START)
+}
+
+test "one call cannot run away" {
+    let s = Spring.demo()
+    assert spring_step(mut s, std.u32.MAX) == MAX_TICKS_PER_CALL
+}

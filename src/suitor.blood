@@ -1,0 +1,198 @@
+namespace orbweaver
+
+// A male orb weaver. He shivers at the edge of the web so that she knows he isn't prey, comes to her
+// only while she waits quietly at the center, and helps himself to her catch if he is kept waiting.
+
+pub const ABSENT: u32 = 0
+pub const COURTING: u32 = 1
+pub const NEARING: u32 = 2
+pub const MATING: u32 = 3
+pub const THIEVING: u32 = 4
+pub const FLEEING: u32 = 5
+
+/// First day a male comes.
+pub const SUITOR_DAY: u32 = 4
+/// He shivers for SHIVER ticks, then rests until CYCLE.
+pub const SHIVER: u32 = 170
+pub const CYCLE: u32 = 340
+/// Ticks he courts before he dares to come closer.
+pub const COURTSHIP: u32 = 600
+pub const MATING_TICKS: u32 = 480
+/// Ticks before he gives up waiting and turns to her catch, and how long he stays in all.
+pub const RESTLESS: u32 = 3000
+pub const STAY_TICKS: u32 = 7200
+pub const THEFT_TICKS: u32 = 300
+pub const MALE_REACH: f64 = 0.26
+pub const MALE_FOOD: f64 = 12.0
+/// Energy she puts into eggs in a second, eggs for each point, and the least she can keep.
+pub const LAY_RATE: f64 = 6.0
+pub const EGGS_PER_ENERGY: f64 = 10.0
+pub const LAY_FLOOR: f64 = 12.0
+
+/// 1688 bytes: his walker, one f64, then eight u32 values.
+@repr(C)
+pub struct Suitor {
+    w: Walker // byte 0
+    nerve: f64 // 1648, seconds of shaking he will put up with
+    state: u32 // 1656
+    left: u32 // 1660, ticks left in this state
+    here: u32 // 1664, ticks since he came
+    shivers: u32 // 1668, single shivers so far
+    due: u32 // 1672, tick of the day he comes, or NONE
+    door: u32 // 1676
+    work: u32 // 1680, ticks spent on stolen prey
+    stolen: u32 // 1684
+}
+
+pub fn Suitor.new() -> Suitor {
+    Suitor { w: Walker.new(), nerve: 0.0, state: ABSENT, left: 0, here: 0, shivers: 0, due: NONE, door: 0, work: 0, stolen: 0 }
+}
+
+/// She waits quietly at the center.
+fn receptive(l: Life, nodes: [Node]) -> bool {
+    let h = l.hub.to_u64()
+    let dx = l.w.x - nodes[h].x
+    let dy = l.w.y - nodes[h].y
+    l.w.mode == ON_SILK && l.w.goal == NONE && l.doing == IDLE && l.shaking == 0 && l.load == 0 && dx * dx + dy * dy < 0.04
+}
+
+fn Suitor.shiver(mut s: Suitor, mut nodes: [Node], threads: [Thread]) {
+    s.shivers += 1
+    let t = s.w.thread.to_u64()
+    let way = if s.shivers % 2 == 0 { 0.16 } else { -0.16 }
+    for side in 0..2 {
+        let k = if side == 0 { threads[t].a.to_u64() } else { threads[t].b.to_u64() }
+        if nodes[k].pinned == 0 { nodes[k].vx = nodes[k].vx + way }
+    }
+}
+
+fn Suitor.flee(mut s: Suitor, nodes: [Node], threads: [Thread], pause: u32) {
+    s.state = FLEEING
+    s.left = 600
+    s.work = pause
+    if !s.w.send_home(nodes, threads, s.door) { s.left = 90 }
+}
+
+pub fn Life.male_gap(l: Life) -> f64 {
+    let dx = l.w.x - l.s.w.x
+    let dy = l.w.y - l.s.w.y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+/// She strikes. Works only once he is close.
+pub fn bite_him(mut l: Life) -> bool {
+    if l.s.state == ABSENT || l.w.mode != ON_SILK || l.male_gap() > MALE_REACH { return false }
+    l.s.state = ABSENT
+    l.feed(MALE_FOOD)
+    l.eaten += MALE_FOOD
+    l.supper += 1
+    true
+}
+
+/// One tick of his visit.
+pub fn court(mut l: Life, mut nodes: [Node], threads: [Thread], mut prey: [Prey]) {
+    if l.s.state == ABSENT {
+        if l.phase != DAY || l.s.due == NONE || l.clock < l.s.due || l.clock + 2400 > DAY_TICKS { return }
+        // Kept waiting too long, he takes the next lull, and the hunters stay away a little longer.
+        if l.clock > l.s.due + 900 && l.bird == AWAY && l.m.state == QUIET && l.p.state == GONE {
+            l.bird_left = std.num.max(l.bird_left, 1800)
+            if l.m.due != NONE { l.m.due = std.num.max(l.m.due, l.clock + 1800) }
+        }
+        // He won't set out with a hunter due.
+        if l.m.due != NONE && l.m.due < l.clock + 1800 { return }
+        if l.bird != AWAY || l.bird_left < 1800 || l.m.state != QUIET || l.p.state != GONE { return }
+        let door = far_door(l, nodes, threads)
+        if door == NONE { return }
+        l.s.door = door
+        l.s.due = NONE
+        l.s.w = Walker.new()
+        l.s.w.stand(nodes, threads, door)
+        l.s.w.catch_up(nodes, threads)
+        l.s.state = COURTING
+        l.s.here = 0
+        l.s.nerve = l.range(0.8, 1.6)
+        // He comes onto the web a little way before he starts.
+        let h = l.hub.to_u64()
+        let _ = l.s.w.send(nodes, threads, nodes[door.to_u64()].x * 0.75 + nodes[h].x * 0.25, nodes[door.to_u64()].y * 0.75 + nodes[h].y * 0.25, 0.5)
+        return
+    }
+    l.s.here += 1
+    if l.s.left > 0 { l.s.left -= 1 }
+    let pace: f64 = 0.0
+    let gap = l.male_gap()
+    if l.s.state == FLEEING {
+        if l.s.work > 0 { l.s.work -= 1 } else { pace = 0.8 }
+        if l.s.left == 0 || (l.s.work == 0 && l.s.w.goal == NONE && l.s.w.mode == ON_SILK) {
+            l.s.state = ABSENT
+            return
+        }
+    } else {
+        if l.shaking == 1 { l.s.nerve -= DT }
+        let danger = l.bird == WATCHING || l.bird == STRIKING || l.m.state == SEARCHING || l.m.state == CHASING
+        // He bolts if she comes at him.
+        let rushed = l.w.moving == 1 && gap < 0.25 && l.s.state != MATING
+        if l.s.nerve <= 0.0 || danger || rushed || l.phase != DAY || l.s.here > STAY_TICKS {
+            l.s.flee(nodes, threads, 0)
+            // Scared by a hunter, he tries again once it has gone.
+            if danger && l.s.nerve > 0.0 && l.mated == 0 { l.s.due = l.clock + 1200 }
+            return
+        }
+        let calm = receptive(l, nodes)
+        if l.s.state == COURTING || l.s.state == THIEVING {
+            if l.s.here % CYCLE < SHIVER && l.s.here % 6 == 0 && l.s.w.mode == ON_SILK && l.s.state == COURTING { l.s.shiver(mut nodes, threads) }
+            if l.s.state == COURTING { pace = 0.3 }
+            if calm && l.mated == 0 && l.s.here > COURTSHIP {
+                l.s.state = NEARING
+                l.s.work = 0
+            } else { if l.s.state == COURTING && l.s.here > RESTLESS { l.s.state = THIEVING } }
+        } else { if !calm {
+            l.s.state = COURTING
+            l.s.w.goal = NONE
+        } }
+        if l.s.state == NEARING {
+            pace = 0.36
+            if l.s.here % 24 == 0 { let _ = l.s.w.send(nodes, threads, l.w.x, l.w.y, 0.5) }
+            if gap < 0.14 {
+                l.s.state = MATING
+                l.s.left = MATING_TICKS
+                l.s.w.goal = NONE
+            }
+        } else { if l.s.state == MATING {
+            pace = 0.0
+            if l.s.left == 0 {
+                l.mated = 1
+                // He lingers a moment, within her reach, then runs.
+                l.s.flee(nodes, threads, 130)
+                return
+            }
+        } }
+        if l.s.state == THIEVING {
+            pace = 0.5
+            let near = prey.len()
+            let best = 9.0
+            for i in 0..prey.len() {
+                // He leaves alone whatever she is busy with.
+                if prey[i].is_held() && l.slot != i.to_u32() {
+                    let dx = prey[i].x - l.s.w.x
+                    let dy = prey[i].y - l.s.w.y
+                    let d = std.f64.sqrt(dx * dx + dy * dy)
+                    if d < best {
+                        best = d
+                        near = i
+                    }
+                }
+            }
+            if near == prey.len() { l.s.work = 0 } else { if best < 0.13 {
+                pace = 0.0
+                l.s.work += 1
+                if l.s.work >= THEFT_TICKS {
+                    prey[near] = Prey.empty()
+                    l.s.work = 0
+                    l.s.stolen += 1
+                    l.slipped += 1
+                }
+            } else { if l.s.here % 24 == 0 { let _ = l.s.w.send(nodes, threads, prey[near].x, prey[near].y, 0.5) } } }
+        }
+    }
+    l.s.w.tick(nodes, threads, pace)
+}

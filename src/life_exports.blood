@@ -1,0 +1,43 @@
+namespace orbweaver
+
+@export("life_bytes")
+pub fn life_bytes() -> u32 { std.mem.size_of<Life>().to_u32() }
+
+@export("life_start")
+pub fn life_start(mut l: Life, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], seed: u32, place: u32, size: u32, tall: f64) -> bool {
+    begin_life(mut l, mut nodes, mut threads, mut prey, seed, place, size, tall)
+}
+
+@export("life_dawn")
+pub fn life_dawn(mut l: Life, day: u32, energy: f64, mated: bool) -> bool { dawn(mut l, day, energy, mated) }
+
+@export("life_last")
+pub fn life_last(mut l: Life, which: u32) -> bool { make_last(mut l, which) }
+
+/// Advance up to MAX_TICKS_PER_CALL ticks and return how many ran.
+@export("life_step")
+pub fn life_step(mut l: Life, mut nodes: [Node], mut threads: [Thread], mut prey: [Prey], ticks: u32) -> u32 {
+    let n = std.num.min(ticks, MAX_TICKS_PER_CALL)
+    for _ in 0..n { live(mut l, mut nodes, mut threads, mut prey) }
+    n
+}
+
+@export("life_go")
+pub fn life_go(mut l: Life, nodes: [Node], threads: [Thread], x: f64, y: f64) -> u32 { go(mut l, nodes, threads, x, y) }
+
+@export("life_mend")
+pub fn life_mend(mut l: Life, nodes: [Node], threads: [Thread], x: f64, y: f64) -> u32 { mend(mut l, nodes, threads, x, y) }
+
+@export("life_order")
+pub fn life_order(mut l: Life, nodes: [Node], threads: [Thread], prey: [Prey], what: u32, slot: u32) -> u32 {
+    order(mut l, nodes, threads, prey, what, slot)
+}
+
+@export("life_job")
+pub fn life_job(l: Life, prey: [Prey]) -> u32 { job_length(l, prey) }
+
+@export("life_hash")
+pub fn life_hash(l: Life, nodes: [Node], threads: [Thread], prey: [Prey]) -> u64 { hash_life(l, nodes, threads, prey) }
+
+@export("check_life")
+pub fn check_life() -> u64 { life_hash_check() }

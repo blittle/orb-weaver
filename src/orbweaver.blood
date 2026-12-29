@@ -1,0 +1,14 @@
+namespace orbweaver
+
+/// One xorshift32 step: the core's only source of randomness.
+/// Zero is the sole fixed point, so callers must seed with a nonzero value.
+pub fn mix(seed: u32) -> u32 {
+    let x: u32 = seed
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    x
+}
+
+@export("mix_seed")
+pub fn mix_seed(seed: u32) -> u32 { mix(seed) }

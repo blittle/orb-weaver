@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A day in the web</title>
+<style>
+  :root { --face: "Iowan Old Style", Palatino, "Palatino Linotype", "Book Antiqua", Georgia, serif; --gold: #ffd58a; }
+  * { box-sizing: border-box; } html, body { margin: 0; height: 100%; overflow: hidden; background: #07100c; color: #eef1e6; font: 16px/1.45 system-ui, sans-serif; }
+  #stage, #scene, #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; } #view { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; outline-offset: -4px; cursor: pointer; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 1px solid #ffffff38; background: #0c1510e0; border-radius: 9px; padding: 7px 13px; }
+  button:hover { background: #24362be8; } button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; } [hidden] { display: none !important; }
+  #hud, #hour, #toast { font-family: var(--face); } #hud b { font-weight: 400; font-size: 18px; } #hud { position: fixed; top: 16px; left: 18px; width: 190px; text-shadow: 0 1px 4px #000, 0 0 10px #0008; pointer-events: none; }
+  .bar { height: 3px; border-radius: 2px; background: #0009; margin-top: 5px; overflow: hidden; } .bar i { display: block; height: 100%; width: 60%; background: linear-gradient(90deg, #d9a441, #ffe2a0); border-radius: 4px; }
+  #hud.low .bar i { background: #ff6d4d; } #hud.low b { color: #ff9d84; } #hour { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); text-shadow: 0 1px 4px #000; text-align: center; pointer-events: none; font-size: 17px; }
+  #hour span { display: block; width: 120px; height: 3px; background: #0008; border-radius: 2px; margin: 5px auto 0; } #hour i { display: block; height: 100%; background: #ffe2a0; border-radius: 2px; }
+  #toast { font-size: 18px; position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); text-align: center; width: max-content; max-width: min(560px, 88vw); text-shadow: 0 1px 4px #000, 0 0 12px #000; pointer-events: none; }
+  #tip { position: fixed; pointer-events: none; white-space: pre-line; max-width: 240px; font-size: 13.5px; line-height: 1.35; padding: 5px 9px; border-radius: 8px; background: #0a120ec4; } #tip::first-line { font-weight: 600; } #tip.red { background: #7c1d12e0; }
+  /* Screens are lettering over the living scene, with the dark gathered behind the words. */
+  .screen { position: fixed; inset: 0; display: grid; place-items: safe center; padding: 28px 20px; overflow: auto; text-align: center; font-family: var(--face); text-shadow: 0 1px 3px #000, 0 0 16px #000c; background: radial-gradient(ellipse 74% 68% at 50% 50%, #040a07d9 25%, #040a0799 62%, #040a0766); transition: opacity .7s, display .7s allow-discrete; }
+  .screen[hidden] { opacity: 0; pointer-events: none; } @starting-style { .screen { opacity: 0; } } .screen > * { width: min(620px, 100%); }
+  h1, h2 { margin: 0; font-weight: 400; line-height: 1.08; letter-spacing: .01em; font-size: clamp(38px, 6.2vw, 60px); text-wrap: balance; } h2 { font-size: clamp(32px, 5vw, 50px); } p { margin: 0; } fieldset { border: 0; padding: 0; margin: 28px 0 0; }
+  h1::after, h2::after { content: ""; display: block; width: 190px; height: 1px; margin: 18px auto 16px; background: linear-gradient(90deg, #0000, var(--gold), #0000); }
+  .lead { font-size: 18.5px; line-height: 1.5; text-wrap: pretty; } #setup .lead { max-width: 530px; margin: 0 auto; } #news { color: var(--gold); font-style: italic; font-size: 18px; margin-top: 12px; text-wrap: balance; }
+  legend { width: 100%; padding: 0; margin: 0 0 8px; font-size: 16px; color: #d8dccf; } .pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .pick label { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: start; padding: 6px 4px; cursor: pointer; font-size: 15px; line-height: 1.3; color: #d3d8ca; transition: color .25s; } .pick b { font-weight: 400; font-size: 23px; color: #eef1e6; transition: color .25s, text-shadow .25s; } .pick input { position: absolute; opacity: 0; pointer-events: none; }
+  #kinds canvas { width: min(170px, 100%); aspect-ratio: 1; opacity: .72; -webkit-mask: radial-gradient(circle closest-side, #000 72%, #0000); mask: radial-gradient(circle closest-side, #000 72%, #0000); transition: opacity .25s, filter .25s; } #kinds b { font-size: 19px; line-height: 1.15; } .pick label:hover b { color: #fff; } .pick label:hover canvas { opacity: 1; }
+  #about { max-width: 540px; min-height: 4.5em; margin: 10px auto 0; font-size: 16.5px; line-height: 1.45; text-wrap: pretty; }
+  .pick label:has(:checked) { color: #fff; } .pick label:has(:checked) b { color: var(--gold); text-shadow: 0 0 18px #ffb84d99, 0 1px 3px #000; } .pick label:has(:checked) canvas { opacity: 1; filter: brightness(1.15); } .pick label:has(:focus-visible) b { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 6px; }
+  .go { border: 0; background: none; padding: 12px 26px; margin-top: 26px; font-size: 27px; color: #fff; text-shadow: inherit; transition: color .25s, text-shadow .25s, letter-spacing .25s; } .go::before, .go::after { content: ""; display: inline-block; vertical-align: middle; width: 46px; height: 1px; margin: 0 16px; background: linear-gradient(90deg, #0000, currentColor); } .go::after { transform: scaleX(-1); }
+  .go:hover, .go:focus-visible { background: none; outline: none; color: var(--gold); letter-spacing: .03em; text-shadow: 0 0 20px #ffb84dcc, 0 1px 3px #000; } a { color: var(--gold); } .dim { color: #cbd1c2; font-size: 15px; } #best { margin-top: 10px; } #error { position: fixed; bottom: 8px; left: 12px; color: #ff9d84; }
+  #over { background: #040a07d4; } #over:not(:has(.part:not([hidden]))) { background: radial-gradient(ellipse 74% 60% at 50% 50%, #040a07d9 25%, #040a0780 65%, #040a0755); } #over > * { width: min(980px, 100%); } #why { max-width: 660px; margin: 0 auto; } #tally { margin-top: 12px; } #parts { display: flex; justify-content: center; gap: 34px; margin-top: 30px; text-align: left; } .part { flex: 1 1 0; max-width: 460px; font-size: 16px; line-height: 1.48; } h3 { margin: 0 0 8px; font-weight: 400; font-size: 20px; color: var(--gold); } #read { font-size: 14px; margin-top: 18px; } #read a { color: #cbd1c2; text-decoration-color: #cbd1c266; } #read a:hover { color: var(--gold); }
+  #sums { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 24px; max-width: 700px; margin: 24px auto 0; font-size: 15px; } #sums div { display: flex; gap: 7px; } dt { color: #cbd1c2; } dd { margin: 0; color: #fff; }
+  @media (max-width: 760px) { #parts { flex-direction: column; gap: 18px; } .part { max-width: none; } } @media (max-width: 560px) { .lead { font-size: 17px; } .pick b { font-size: 19px; } .pick label { font-size: 13.5px; } #kinds b { font-size: 16px; } #about { font-size: 15px; min-height: 7em; } .go { font-size: 23px; padding: 12px 0; } .go::before, .go::after { width: 26px; margin: 0 10px; } #hud { width: 96px; } #hour span { width: 100px; } }
+  @media (max-height: 860px) { h1 { font-size: 40px; } .screen { padding: 14px 20px; } #kinds canvas { width: min(118px, 100%); } #setup .lead, #news { font-size: 16px; } #news { margin-top: 6px; } fieldset { margin-top: 14px; } .go { margin-top: 12px; } h1::after, h2::after { margin: 10px auto; } } @media (prefers-reduced-motion: reduce) { .screen, .go, .pick * { transition: none; } }
+  @media (max-height: 760px) { #kinds canvas { width: min(92px, 100%); } h1::after { margin: 6px auto; } fieldset { margin-top: 8px; } .go { margin-top: 4px; font-size: 23px; padding: 8px 0; } #best { margin-top: 2px; } #about { min-height: 0; margin-top: 4px; font-size: 15px; } }
+  @media (max-height: 760px) and (min-width: 700px) { #setup, #setup .lead, #about { max-width: 720px; width: 100%; } }
+</style>
+<canvas id="scene"></canvas>
+<canvas id="view" tabindex="0" aria-label="Your web. Click where she should go. Space drops her on her line."></canvas>
+<div id="hud" hidden><b>Energy <span id="energy"></span></b><div class="bar" role="meter" aria-label="Energy" aria-valuemin="0" aria-valuemax="100"><i></i></div><span id="eggs" style="font-size:14px"></span></div>
+<div id="hour" hidden><em id="part" style="font-style:normal"></em><span><i></i></span></div>
+<div id="toast" role="status"></div>
+<div id="tip" hidden></div>
+<section id="start" class="screen"><form id="setup" novalidate>
+  <h1 id="title">A Day in the Web</h1>
+  <p id="intro" class="lead"></p><p id="news"></p>
+  <div id="settle"><fieldset><legend>Choose her home. She keeps it all her life.</legend><div class="pick">
+    <label><input type="radio" name="place" value="0"><b>Open gap</b>Many insects, in plain sight</label>
+    <label><input type="radio" name="place" value="1" checked><b>Hedge edge</b>A bit of everything</label>
+    <label><input type="radio" name="place" value="2"><b>Deep bramble</b>Well hidden, few insects</label></div></fieldset>
+  <fieldset><legend>Choose your spider</legend><div class="pick" id="kinds">
+    <label><input type="radio" name="size" value="0" aria-describedby="about"><canvas width="300" height="300"></canvas><b>Spinybacked orbweaver</b></label>
+    <label><input type="radio" name="size" value="1" aria-describedby="about" checked><canvas width="300" height="300"></canvas><b>Cross orbweaver</b></label>
+    <label><input type="radio" name="size" value="2" aria-describedby="about"><canvas width="300" height="300"></canvas><b>Yellow garden spider</b></label></div>
+    <p id="about" aria-live="polite"></p></fieldset></div>
+  <button class="go" id="play">Begin before dawn</button><p id="note" role="alert"></p><p id="best" class="dim"></p>
+</form></section>
+<section id="over" class="screen" hidden><div><h2 id="fate"></h2><p id="why" class="lead"></p><p id="tally" class="dim"></p>
+  <div id="parts"><div class="part"><h3>What could have saved her</h3><p id="better"></p></div>
+  <div class="part"><h3>In real life</h3><p id="real"></p></div>
+  <div class="part"><h3>What invasive species do to local wildlife</h3><p id="wider"></p></div>
+  <div class="part"><h3>How orb weavers survive it</h3><p id="survive"></p></div></div>
+  <p id="read" class="dim"></p><dl id="sums"></dl>
+  <button class="go" id="again">Another day</button></div></section>
+<p id="error" role="alert"></p>
+<script type="module" src="life.js"></script>
+</html>

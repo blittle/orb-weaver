@@ -1,0 +1,24 @@
+namespace orbweaver
+
+test "mix matches the published xorshift32 value" {
+    assert mix(1) == 270369
+}
+
+test "export agrees with the core function" (seed: u64, mut t: std.Tape) {
+    let s = t.pick(4294967296).to_u32()
+    assert mix_seed(s) == mix(s)
+}
+
+test "a nonzero seed never becomes zero" (seed: u64, mut t: std.Tape) {
+    let s = (t.pick(4294967295) + 1).to_u32()
+    assert mix(s) != 0
+}
+
+test "native mix matches the values the page is checked against" {
+    let x: u32 = 1
+    let want: [u32; 5] = [270369, 67634689, 2647435461, 307599695, 2398689233]
+    for i in 0..5 {
+        x = mix(x)
+        assert x == want[i]
+    }
+}

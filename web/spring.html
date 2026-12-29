@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orb-weaver: one spring</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 24px auto; max-width: 720px; padding: 0 16px; background: #12161c; color: #dfe5ec; }
+  canvas { width: 100%; aspect-ratio: 16 / 9; background: #1a2029; border-radius: 8px; touch-action: none; cursor: grab; display: block; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #313a46; }
+  .ok { color: #7fd69b; } .bad { color: #ff8f80; }
+</style>
+<h1>One damped spring</h1>
+<p>Drag the ball and let go. The dashed circle marks the spring's rest length.</p>
+<canvas id="view" width="1440" height="810"></canvas>
+<p>Length <output id="len"></output> · Energy <output id="energy"></output></p>
+<h2>Native and browser comparison</h2>
+<table><thead><tr><th>Check<th>Native<th>Browser<th>Result</thead><tbody id="checks"></tbody></table>
+<p id="error" class="bad" role="alert"></p>
+<script type="module">
+  const $ = id => document.getElementById(id);
+
+  // The native tests in src/spring_tests.blood assert these same values.
+  const NATIVE = [
+    ["Spring state, every one of 2,400 ticks", c => c.check_trajectory(2400), 1324889821029940565n],
+    ["sqrt, 10,000 values", c => c.check_sqrt(10000), 6366863041235328601n],
+  ];
+
+  // Order of the f64 fields in the Blood `Spring` struct.
+  const F = { ax: 0, ay: 1, x: 2, y: 3, vx: 4, vy: 5, rest: 6, stiffness: 7, damping: 8, mass: 9 };
+  const TICK = 1 / 120, SCALE = 240;
+
+  async function main() {
+    const { instance } = await WebAssembly.instantiateStreaming(fetch("web.wasm"), {});
+    const core = instance.exports;
+    core.__wasm_call_ctors?.();
+
+    for (const [name, run, want] of NATIVE) {
+      const got = BigInt.asUintN(64, run(core));
+      const row = $("checks").insertRow();
+      for (const text of [name, want.toString(16), got.toString(16), got === want ? "Identical" : "Different"])
+        row.insertCell().textContent = text;
+      row.lastChild.className = got === want ? "ok" : "bad";
+    }
+
+    const ptr = core.blood_alloc(80, 16) >>> 0;
+    if (!ptr) throw new Error("could not allocate the spring");
+    core.spring_init(ptr);
+
+    // WebAssembly memory can grow, which detaches old views.
+    let view;
+    const state = () => {
+      if (view?.buffer !== core.memory.buffer) view = new Float64Array(core.memory.buffer, ptr, 10);
+      return view;
+    };
+    window.demo = { core, ptr, state, F };
+
+    const canvas = $("view"), g = canvas.getContext("2d");
+    let held = false;
+    const place = e => {
+      const r = canvas.getBoundingClientRect(), s = state();
+      s[F.x] = ((e.clientX - r.left) * canvas.width / r.width - canvas.width / 2) / SCALE;
+      s[F.y] = ((e.clientY - r.top) * canvas.height / r.height - canvas.height / 2) / SCALE;
+      s[F.vx] = s[F.vy] = 0;
+    };
+    canvas.onpointerdown = e => { held = true; canvas.setPointerCapture(e.pointerId); place(e); };
+    canvas.onpointermove = e => { if (held) place(e); };
+    canvas.onpointerup = canvas.onpointercancel = () => { held = false; };
+
+    let last, owed = 0;
+    function frame(now) {
+      last ??= now;
+      // Never go backwards, and cap the catch-up after a paused tab.
+      owed += Math.min(Math.max(now - last, 0) / 1000, 0.1);
+      last = now;
+      const ticks = Math.floor(owed / TICK);
+      owed -= ticks * TICK;
+      if (!held && ticks) core.spring_step(ptr, ticks);
+
+      const s = state(), cx = canvas.width / 2, cy = canvas.height / 2;
+      const px = cx + s[F.x] * SCALE, py = cy + s[F.y] * SCALE;
+      const ax = cx + s[F.ax] * SCALE, ay = cy + s[F.ay] * SCALE;
+      g.clearRect(0, 0, canvas.width, canvas.height);
+      g.lineWidth = 2; g.strokeStyle = "#566475"; g.setLineDash([10, 10]);
+      g.beginPath(); g.arc(ax, ay, s[F.rest] * SCALE, 0, 7); g.stroke();
+      g.setLineDash([]); g.lineWidth = 4; g.strokeStyle = "#dfe5ec";
+      g.beginPath(); g.moveTo(ax, ay); g.lineTo(px, py); g.stroke();
+      g.fillStyle = "#8795a6"; g.beginPath(); g.arc(ax, ay, 10, 0, 7); g.fill();
+      g.fillStyle = "#f2b45c"; g.beginPath(); g.arc(px, py, 24, 0, 7); g.fill();
+      $("len").value = core.spring_length(ptr).toFixed(4);
+      $("energy").value = core.spring_energy(ptr).toFixed(4);
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+  main().catch(e => { $("error").textContent = `Could not start: ${e.message}`; });
+</script>
+</html>

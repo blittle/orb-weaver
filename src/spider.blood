@@ -1,0 +1,239 @@
+namespace orbweaver
+
+/// Room the page must provide for any allowed web. Tests check that nothing exceeds it.
+pub const MAX_NODES: u64 = 384
+pub const MAX_THREADS: u64 = 768
+
+/// Real silk is nearly weightless. Generated webs keep enough mass to stay
+/// stable, but feel only this share of its weight.
+pub const SILK_WEIGHT: f64 = 0.1
+
+/// Closest a radius may meet the frame to a corner before it joins the corner itself.
+/// Very short threads are very stiff, which would make the physics unstable.
+pub const MIN_GAP: f64 = 0.08
+
+@derive(Copy)
+pub struct Recipe {
+    seed: u32
+    silk: Silk = Silk {}
+    /// Gap between spiral turns, as a share of the distance from hub to frame.
+    spacing: f64 = 0.075
+}
+
+pub fn Recipe.is_allowed(r: Recipe) -> bool {
+    r.silk.is_allowed() && r.spacing >= 0.06 && r.spacing <= 0.14
+}
+
+/// What the spider made. The page reads this as four u32 values.
+@repr(C) @derive(Copy)
+pub struct Summary { nodes: u32, threads: u32, strands: u32, hub: u32 }
+
+pub struct Plan { web: Web, summary: Summary }
+
+/// Seeded random numbers. The spider uses no other randomness.
+pub struct Rng { state: u32 }
+
+@overflow(wrap)
+pub fn Rng.new(seed: u32) -> Rng {
+    let s = seed * 2654435769 ^ 1540483477
+    if s == 0 { s = 1 }
+    for _ in 0..4 { s = mix(s) }
+    Rng { state: s }
+}
+
+pub fn Rng.next(mut r: Rng) -> u32 {
+    r.state = mix(r.state)
+    r.state
+}
+
+pub fn Rng.range(mut r: Rng, lo: f64, hi: f64) -> f64 {
+    lo + (hi - lo) * (r.next().to_f64() / 4294967296.0)
+}
+
+pub fn Rng.pick(mut r: Rng, n: u32) -> u32 { r.next() % n }
+
+fn silk_node(x: f64, y: f64, mass: f64, pinned: u32) -> Node {
+    let n = Node.at(x, y, pinned)
+    n.mass = mass
+    n.weight = mass * SILK_WEIGHT
+    n
+}
+
+fn distance(nodes: [Node], a: u32, b: u32) -> f64 {
+    let dx = nodes[b.to_u64()].x - nodes[a.to_u64()].x
+    let dy = nodes[b.to_u64()].y - nodes[a.to_u64()].y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+fn lay(nodes: [Node], mut threads: Vec<Thread>, a: u32, b: u32, kind: u32, silk: Silk, strand: u32) {
+    let t = Thread.between(nodes, a, b, kind, silk)
+    t.strand = strand
+    threads.push(move t)
+}
+
+/// Spin a complete web. Threads come out in the order a spider lays them:
+/// anchor lines, frame, radii from alternating sides, then the sticky spiral inward.
+pub fn spin(recipe: Recipe) -> Plan {
+    assert recipe.is_allowed()
+    let r = Rng.new(recipe.seed)
+    let silk = recipe.silk
+    let nodes: Vec<Node> = []
+    let threads: Vec<Thread> = []
+
+    let corners = 5 + r.pick(3)
+    let spokes = 15 + r.pick(8)
+    let hx = r.range(-0.08, 0.08)
+    let hy = r.range(-0.2, -0.08)
+
+    // Anchors, then the frame corner on each anchor line. Angles are in turns.
+    let corner_turn: Vec<f64> = []
+    let corner_reach: Vec<f64> = []
+    for j in 0..corners {
+        let turn = (j.to_f64() + 0.5 + r.range(-0.18, 0.18)) / corners.to_f64()
+        let reach = r.range(1.15, 1.35)
+        let far = reach + r.range(0.25, 0.45)
+        corner_turn.push(turn)
+        corner_reach.push(reach)
+        let angle = turn * std.f64.TAU
+        nodes.push(silk_node(hx + std.f64.cos(angle) * far, hy + std.f64.sin(angle) * far, 0.02, 1))
+    }
+    for j in 0..corners.to_u64() {
+        let angle = corner_turn[j] * std.f64.TAU
+        nodes.push(silk_node(hx + std.f64.cos(angle) * corner_reach[j], hy + std.f64.sin(angle) * corner_reach[j], 0.02, 0))
+    }
+
+    let spoke_turn: Vec<f64> = []
+    for i in 0..spokes { spoke_turn.push((i.to_f64() + 0.5 + r.range(-0.15, 0.15)) / spokes.to_f64()) }
+
+    // Walk around the frame, noting where each radius meets it.
+    let ring: Vec<u32> = []
+    let rim: Vec<u32> = Vec.filled<u32>(spokes.to_u64(), 0)
+    for j in 0..corners {
+        let from = corners + j
+        let to = corners + (j + 1) % corners
+        ring.push(from)
+        let last = j + 1 == corners
+        for pass in 0..2 {
+            for i in 0..spokes.to_u64() {
+                let turn = spoke_turn[i]
+                let after = turn >= corner_turn[j.to_u64()]
+                let here = false
+                if pass == 0 { here = after && (last || turn < corner_turn[to.to_u64() - corners.to_u64()]) }
+                // The last side wraps past a full turn.
+                if pass == 1 { here = last && turn < corner_turn[0] }
+                if here {
+                    let angle = turn * std.f64.TAU
+                    let dx = std.f64.cos(angle)
+                    let dy = std.f64.sin(angle)
+                    let px = nodes[from.to_u64()].x
+                    let py = nodes[from.to_u64()].y
+                    let ex = nodes[to.to_u64()].x - px
+                    let ey = nodes[to.to_u64()].y - py
+                    let reach = ((px - hx) * ey - (py - hy) * ex) / (dx * ey - dy * ex)
+                    let id = nodes.len().to_u32()
+                    nodes.push(silk_node(hx + dx * reach, hy + dy * reach, 0.02, 0))
+                    if distance(nodes, id, from) < MIN_GAP {
+                        nodes.truncate(id.to_u64())
+                        rim[i] = from
+                    } else {
+                        if distance(nodes, id, to) < MIN_GAP {
+                            nodes.truncate(id.to_u64())
+                            rim[i] = to
+                        } else {
+                            rim[i] = id
+                            ring.push(id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let hub = nodes.len().to_u32()
+    nodes.push(silk_node(hx, hy, 0.05, 0))
+
+    // Spiral crossings, from the outside in. Crossing s sits on one radius.
+    let first = r.pick(spokes)
+    let clockwise = r.pick(2) == 1
+    let crossings = (0.65 / recipe.spacing * spokes.to_f64()).to_u32() + 1
+    let base = nodes.len().to_u32()
+    for s in 0..crossings {
+        let step = s % spokes
+        let spoke = if clockwise { (first + step) % spokes } else { (first + spokes - step) % spokes }
+        let share = 0.9 - recipe.spacing * (s.to_f64() / spokes.to_f64() + r.range(-0.06, 0.06))
+        let end = rim[spoke.to_u64()].to_u64()
+        let ex = nodes[end].x
+        let ey = nodes[end].y
+        nodes.push(silk_node(hx + (ex - hx) * share, hy + (ey - hy) * share, 0.01, 0))
+    }
+
+    let strand: u32 = 0
+    for j in 0..corners {
+        lay(nodes, mut threads, j, corners + j, FRAME, silk, strand)
+        strand += 1
+    }
+    // One strand per side of the frame, even though radii divide it.
+    for k in 0..ring.len() {
+        let a = ring[k]
+        if k > 0 && a < corners * 2 { strand += 1 }
+        lay(nodes, mut threads, a, ring[(k + 1) % ring.len()], FRAME, silk, strand)
+    }
+    strand += 1
+    let half = (spokes + 1) / 2
+    for k in 0..spokes {
+        let spoke = if k % 2 == 0 { k / 2 } else { half + k / 2 }
+        let s = if clockwise { (spoke + spokes - first) % spokes } else { (first + spokes - spoke) % spokes }
+        let at = rim[spoke.to_u64()]
+        while s < crossings {
+            lay(nodes, mut threads, at, base + s, RADIAL, silk, strand)
+            at = base + s
+            s += spokes
+        }
+        lay(nodes, mut threads, at, hub, RADIAL, silk, strand)
+        strand += 1
+    }
+    for s in 0..crossings - 1 {
+        lay(nodes, mut threads, base + s, base + s + 1, SPIRAL, silk, strand)
+        strand += 1
+    }
+
+    let summary = Summary { nodes: nodes.len().to_u32(), threads: threads.len().to_u32(), strands: strand, hub }
+    Plan { web: Web { nodes, threads }, summary }
+}
+
+/// Spin a web into the page's memory. Refuses disallowed recipes and arrays that are too small.
+pub fn spin_into(mut nodes: [Node], mut threads: [Thread], recipe: Recipe, mut out: Summary) -> bool {
+    if nodes.len() < MAX_NODES || threads.len() < MAX_THREADS || !recipe.is_allowed() { return false }
+    let plan = spin(recipe)
+    for i in 0..plan.web.nodes.len() { nodes[i] = plan.web.nodes[i].clone() }
+    for i in 0..plan.web.threads.len() { threads[i] = plan.web.threads[i].clone() }
+    out = plan.summary
+    true
+}
+
+/// Fastest nudge allowed on each axis.
+pub const MAX_NUDGE: f64 = 20.0
+
+/// Add to a free node's velocity. Refuses unknown nodes, anchors, and large or invalid nudges.
+pub fn nudge(mut nodes: [Node], node: u32, dx: f64, dy: f64) -> bool {
+    let i = node.to_u64()
+    if i >= nodes.len() { return false }
+    if !(dx >= -MAX_NUDGE && dx <= MAX_NUDGE && dy >= -MAX_NUDGE && dy <= MAX_NUDGE) { return false }
+    if nodes[i].pinned == 1 { return false }
+    nodes[i].vx = nodes[i].vx + dx
+    nodes[i].vy = nodes[i].vy + dy
+    true
+}
+
+/// Hash eight generated webs, each shown to the physics for 60 ticks with a load.
+pub fn spider_hash() -> u64 {
+    let h = HASH_START
+    for seed in 1..=8 {
+        let plan = spin(Recipe { seed: seed.to_u32() })
+        h = hash_web(plan.web.nodes, plan.web.threads, h)
+        assert set_load(mut plan.web.nodes, plan.summary.hub, 1.0)
+        plan.web.run(60)
+        h = hash_web(plan.web.nodes, plan.web.threads, h)
+    }
+    h
+}

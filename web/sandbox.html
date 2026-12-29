@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orb-weaver: sandbox</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 16px auto; max-width: 1040px; padding: 0 16px; background: #12161c; color: #dfe5ec; }
+  h1 { font-size: 1.5rem; margin: 0 0 8px; } h2 { font-size: 1.05rem; margin: 0 0 8px; }
+  canvas { width: 100%; aspect-ratio: 20 / 13; background: #1a2029; border-radius: 8px; display: block; touch-action: none; cursor: crosshair; }
+  .tally { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 24px; margin-top: 16px; }
+  label.row { display: grid; grid-template-columns: 5.6em 1fr 3.6em; gap: 8px; align-items: center; margin: 6px 0; }
+  input[type=range] { width: 100%; accent-color: #f2b45c; } output { font-variant-numeric: tabular-nums; }
+  input[type=number] { font: inherit; width: 100%; box-sizing: border-box; padding: 4px 8px; border: 1px solid #566475; border-radius: 6px; background: #1a2029; color: inherit; grid-column: 2 / 4; }
+  fieldset { border: 0; padding: 0; margin: 6px 0; display: flex; gap: 10px; flex-wrap: wrap; } legend { float: left; width: 4em; }
+  button { font: inherit; padding: 6px 14px; border: 1px solid #566475; border-radius: 6px; background: #262e39; color: inherit; cursor: pointer; margin: 6px 6px 0 0; }
+  button:disabled { opacity: .5; cursor: default; } button.main { background: #f2b45c; color: #1a1408; border-color: #f2b45c; }
+  ol { margin: 0; padding-left: 2.2em; max-height: 15em; overflow: auto; font-size: .92rem; font-variant-numeric: tabular-nums; }
+  a { color: #9cc4f0; } .ok { color: #7fd69b; } .bad { color: #ff8f80; } #note { min-height: 1.5em; margin: 4px 0; }
+</style>
+<h1>Orb-weaver sandbox</h1>
+<canvas id="view" width="1600" height="1040"></canvas>
+<div class="tally" id="tally"></div>
+<p id="note" role="status">Drag back from either side and let go to throw, like a slingshot.</p>
+<div class="panels">
+  <section><h2>Throw</h2>
+    <fieldset><legend>Insect</legend><label><input type="radio" name="kind" value="0"> Gnat</label><label><input type="radio" name="kind" value="1" checked> Moth</label><label><input type="radio" name="kind" value="2"> Beetle</label></fieldset>
+    <fieldset><legend>From</legend><label><input type="radio" name="side" value="0" checked> Left</label><label><input type="radio" name="side" value="1"> Right</label></fieldset>
+    <label class="row">Height <input id="height" type="range" min="-150" max="150" value="0"> <output></output></label>
+    <label class="row">Angle <input id="angle" type="range" min="-75" max="75" value="10"> <output></output></label>
+    <label class="row">Power <input id="power" type="range" min="1" max="100" value="50"> <output></output></label>
+    <button id="throw" class="main">Throw</button>
+  </section>
+  <section><h2>Web</h2>
+    <label class="row">Stiffness <input id="stiffness" type="range" min="25" max="400" step="5" value="100"> <output></output></label>
+    <label class="row">Strength <input id="limit" type="range" min="50" max="400" step="5" value="100"> <output></output></label>
+    <label class="row">Spacing <input id="spacing" type="range" min="60" max="140" step="5" value="75"> <output></output></label>
+    <label class="row">Seed <input id="seed" type="number" min="0" max="4294967295" value="7"></label>
+    <p>Changing any of these starts a new round.</p>
+    <button id="reset">Reset</button><button id="random">New web</button>
+  </section>
+  <section><h2>Throws</h2>
+    <ol id="log"></ol><p id="none">No throws yet.</p>
+    <button id="replay" disabled>Replay round</button>
+    <p id="verdict"></p>
+  </section>
+</div>
+<p>Native and browser rounds: <output id="check"></output></p>
+<p><a href="spider.html">Watch the spider</a> · <a href="look.html">Realistic look test</a> · <a href="small.html">Hand-built web</a> · <a href="spring.html">Single spring</a></p>
+<p id="error" class="bad" role="alert"></p>
+<script type="module">
+  import { loadCore, openWorld, ticker, KINDS, REFUSED } from "./core.js";
+  const $ = id => document.getElementById(id), radio = name => document.querySelector(`input[name=${name}]:checked`);
+  // The native test in src/prey_tests.blood asserts this same value.
+  const NATIVE = 18151890195912470961n;
+  const SCALE = 290, COLORS = ["#b9d98a", "#e6cfa0", "#d98a5c"], SETTLE = 240, WIDTHS = [4, 2.6, 1.6];
+  const UNITS = { height: v => (-v / 100).toFixed(2), angle: v => `${v}°`, power: v => v, stiffness: v => `${v}%`, limit: v => `${v}%`, spacing: v => `${(v / 10).toFixed(1)}%` };
+
+  async function main() {
+    const web = await loadCore(), world = openWorld(web);
+    const same = BigInt.asUintN(64, web.core.check_prey()) === NATIVE;
+    $("check").value = same ? "identical" : "different"; $("check").className = same ? "ok" : "bad";
+
+    const label = id => { $(id).nextElementSibling.value = UNITS[id](Number($(id).value)); };
+    Object.keys(UNITS).forEach(id => { label(id); $(id).addEventListener("input", () => label(id)); });
+    const note = (text, bad = false) => { $("note").textContent = text; $("note").className = bad ? "bad" : ""; };
+    const chosen = () => ({ side: +radio("side").value, kind: +radio("kind").value, height: +$("height").value, angle: +$("angle").value, power: +$("power").value });
+
+    let replay = null, ticks = ticker(), shown = -1;
+    function start() {
+      const seed = Number($("seed").value);
+      if (!Number.isInteger(seed) || seed < 0 || seed > 4294967295) return note("The seed must be a whole number from 0 to 4294967295.", true);
+      if (!world.start({ seed, stiffness: +$("stiffness").value, limit: +$("limit").value, spacing: +$("spacing").value })) return note("The core refused those settings.", true);
+      // Let the new web hang still. These are ordinary ticks, so replays include them.
+      world.step(SETTLE);
+      replay = null; ticks = ticker(); $("verdict").textContent = "";
+      note("Drag back from either side and let go to throw, like a slingshot.");
+    }
+    function toss() {
+      if (replay) return note(REFUSED[4], true);
+      const code = world.throw(chosen());
+      if (code) note(REFUSED[code], true); else { note(`${KINDS[+radio("kind").value]} away.`); $("verdict").textContent = ""; }
+    }
+    $("throw").onclick = toss;
+    $("reset").onclick = start;
+    $("random").onclick = () => { $("seed").value = crypto.getRandomValues(new Uint32Array(1))[0]; start(); };
+    for (const id of ["stiffness", "limit", "spacing", "seed"]) $(id).addEventListener("change", start);
+    $("replay").onclick = () => {
+      const goal = { tick: world.state().tick, hash: world.hash() };
+      if (!world.rewind()) return note("This round cannot be replayed.", true);
+      world.step(Math.min(SETTLE, goal.tick)); replay = goal; $("verdict").textContent = "Replaying at double speed…"; $("verdict").className = "";
+    };
+
+    const canvas = $("view"), g = canvas.getContext("2d");
+    const X = x => canvas.width / 2 + x * SCALE, Y = y => canvas.height / 2 + 20 + y * SCALE;
+    let drag = null;
+    const point = e => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width * canvas.width - canvas.width / 2) / SCALE, ((e.clientY - r.top) / r.height * canvas.height - canvas.height / 2 - 20) / SCALE]; };
+    const put = (id, v) => { const el = $(id); el.value = Math.round(Math.min(Math.max(v, +el.min), +el.max)); label(id); };
+    canvas.onpointerdown = e => {
+      const [x, y] = point(e); canvas.setPointerCapture(e.pointerId); drag = { x, y, moved: false };
+      document.querySelector(`input[name=side][value="${x < 0 ? 0 : 1}"]`).checked = true; put("height", y * 100);
+    };
+    canvas.onpointermove = e => {
+      if (!drag) return;
+      const [x, y] = point(e), side = +radio("side").value, back = side ? x - drag.x : drag.x - x, down = y - drag.y, pull = Math.hypot(back, down);
+      if (pull < 0.04) return;
+      drag.moved = true; put("angle", Math.atan2(down, Math.max(back, 0.001)) * 180 / Math.PI); put("power", pull * 110);
+    };
+    canvas.onpointerup = () => { if (drag?.moved) toss(); drag = null; };
+    canvas.onpointercancel = () => { drag = null; };
+
+    function listThrows(s) {
+      if (s.moves === shown) return;
+      shown = s.moves; $("none").hidden = s.moves > 0; $("log").replaceChildren();
+      for (let i = 0; i < s.moves; i++) {
+        const m = world.move(i), li = document.createElement("li");
+        li.textContent = `${(m.tick / 120).toFixed(1)} s: ${KINDS[m.kind].toLowerCase()} from ${m.side ? "right" : "left"}, ${m.angle}°, power ${m.power}`;
+        $("log").append(li);
+      }
+      $("log").scrollTop = $("log").scrollHeight;
+    }
+
+    function frame(now) {
+      let n = ticks(now);
+      if (replay) n = Math.min(n * 2, replay.tick - world.state().tick);
+      if (n > 0) world.step(n);
+      let s = world.state();
+      if (replay && s.tick >= replay.tick) {
+        const match = world.hash() === replay.hash;
+        $("verdict").textContent = match ? "Replay matched exactly." : "Replay did not match."; $("verdict").className = match ? "ok" : "bad"; replay = null;
+      }
+
+      g.clearRect(0, 0, canvas.width, canvas.height); g.lineCap = "round";
+      for (let i = 0; i < web.threadCount; i++) {
+        if (web.broken(i)) continue;
+        const d = web.danger(i), a = web.a(i), b = web.b(i);
+        g.strokeStyle = `rgb(${200 + 55 * d} ${214 - 100 * d} ${228 - 180 * d})`; g.lineWidth = WIDTHS[web.kind(i)];
+        g.beginPath(); g.moveTo(X(web.x(a)), Y(web.y(a))); g.lineTo(X(web.x(b)), Y(web.y(b))); g.stroke();
+      }
+      g.fillStyle = "#8795a6";
+      for (let i = 0; i < web.nodeCount; i++) if (web.pinned(i)) { g.beginPath(); g.arc(X(web.x(i)), Y(web.y(i)), 8, 0, 7); g.fill(); }
+      for (let i = 0; i < world.maxPrey; i++) {
+        const p = world.prey(i); if (!p.state) continue;
+        g.fillStyle = COLORS[p.kind]; g.beginPath(); g.arc(X(p.x), Y(p.y), p.radius * SCALE, 0, 7); g.fill();
+        if (p.state === 2) { g.strokeStyle = "#fff"; g.lineWidth = 3; g.stroke(); }
+      }
+      if (!replay) {
+        const t = chosen(), path = world.aim(t);
+        g.fillStyle = COLORS[t.kind]; g.globalAlpha = drag ? 0.95 : 0.4;
+        // Show only the first part of the flight, so aiming still takes skill.
+        path.slice(0, 8).forEach(([x, y], i) => { g.beginPath(); g.arc(X(x), Y(y), i ? 4 : 12, 0, 7); g.fill(); });
+        g.globalAlpha = 1;
+      }
+      $("tally").textContent = `Score ${s.score}  ·  Caught ${s.caught}  ·  Got away ${s.escaped}  ·  Broken threads ${s.broken} of ${s.threads}`;
+      $("throw").disabled = !!replay; $("replay").disabled = !!replay || !s.moves;
+      listThrows(s);
+      requestAnimationFrame(frame);
+    }
+    start();
+    window.demo = { web, world, busy: () => !!replay };
+    requestAnimationFrame(frame);
+  }
+  main().catch(e => { $("error").textContent = `Could not start: ${e.message}`; });
+</script>
+</html>

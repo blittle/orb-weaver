@@ -1,0 +1,200 @@
+namespace orbweaver
+
+// A web for an upright space, laid out as one: spokes meet the frame at even steps, and the sticky rows keep
+// the same gap everywhere. Rows too wide for the sides become arcs above and below the middle, laid back
+// and forth, as many orb weavers do. Nodes and threads come in the same order as from `spin`.
+
+/// Lowest and highest shape it takes, as height over width.
+pub const TALLER: f64 = 1.15
+pub const TALLEST: f64 = 2.4
+const ROWS: u64 = 40
+const NOWHERE: u32 = 4294967295
+
+pub struct TallWeb { web: Web, hub: u32, temp: Vec<Thread> }
+
+/// Lay a sticky thread between two crossings, if both exist.
+fn join(nodes: [Node], mut threads: Vec<Thread>, a: u32, b: u32, kind: u32) {
+    if a != NOWHERE && b != NOWHERE { lay(nodes, mut threads, a, b, kind, Silk {}, 0) }
+}
+
+pub fn spin_tall(seed: u32, spacing: f64, tall: f64) -> TallWeb {
+    let r = Rng.new(seed)
+    let nodes: Vec<Node> = []
+    let threads: Vec<Thread> = []
+    let high = std.f64.sqrt(tall)
+    let wide = 1.25 / high
+    let long = 1.25 * high
+    let corners = 6 + r.pick(3)
+    let spokes = 17 + r.pick(6)
+    let n = spokes.to_u64()
+    let mid = 0.06 * long
+    let hx = r.range(-0.05, 0.05)
+    let hy = mid - long * r.range(0.12, 0.20)
+
+    // Frame corners on an oval, each with its anchor a little farther out.
+    let px: Vec<f64> = []
+    let py: Vec<f64> = []
+    for j in 0..corners {
+        let a = (j.to_f64() + 0.5 + r.range(-0.14, 0.14)) / corners.to_f64() * std.f64.TAU
+        let out = r.range(0.97, 1.07)
+        let x = std.f64.cos(a) * wide * out
+        let y = mid + std.f64.sin(a) * long * out
+        px.push(x)
+        py.push(y)
+        let d = std.f64.sqrt((x - hx) * (x - hx) + (y - hy) * (y - hy))
+        let up = std.f64.abs(y - hy) / d
+        let far = 1.0 + (0.13 + 0.14 * up + r.range(-0.02, 0.03)) / d
+        nodes.push(silk_node(hx + (x - hx) * far, hy + (y - hy) * far, 0.02, 1))
+    }
+    for j in 0..corners.to_u64() { nodes.push(silk_node(px[j], py[j], 0.02, 0)) }
+
+    // Spokes point so that they reach the frame at about equal steps along it.
+    let ux: Vec<f64> = []
+    let uy: Vec<f64> = []
+    for i in 0..spokes {
+        let a = (i.to_f64() + 0.5 + r.range(-0.13, 0.13)) / spokes.to_f64() * std.f64.TAU
+        let x = std.f64.cos(a) / std.f64.sqrt(high)
+        let y = std.f64.sin(a) * std.f64.sqrt(high)
+        let d = std.f64.sqrt(x * x + y * y)
+        ux.push(x / d)
+        uy.push(y / d)
+    }
+
+    // Walk around the frame, noting where each spoke meets it.
+    let ring: Vec<u32> = []
+    let rim: Vec<u32> = Vec.filled<u32>(n, 0)
+    for j in 0..corners {
+        let from = corners + j
+        let to = corners + (j + 1) % corners
+        ring.push(from)
+        let ax = nodes[from.to_u64()].x - hx
+        let ay = nodes[from.to_u64()].y - hy
+        let bx = nodes[to.to_u64()].x - hx
+        let by = nodes[to.to_u64()].y - hy
+        let inside: Vec<bool> = []
+        for i in 0..n { inside.push(ax * uy[i] - ay * ux[i] >= 0.0 && ux[i] * by - uy[i] * bx > 0.0) }
+        let start: u64 = 0
+        for i in 0..n { if inside[i] && !inside[(i + n - 1) % n] { start = i } }
+        for step in 0..n {
+            let i = (start + step) % n
+            if inside[i] {
+                let ex = bx - ax
+                let ey = by - ay
+                let reach = (ax * ey - ay * ex) / (ux[i] * ey - uy[i] * ex)
+                let id = nodes.len().to_u32()
+                nodes.push(silk_node(hx + ux[i] * reach, hy + uy[i] * reach, 0.02, 0))
+                if distance(nodes, id, from) < MIN_GAP {
+                    nodes.truncate(id.to_u64())
+                    rim[i] = from
+                } else {
+                    if distance(nodes, id, to) < MIN_GAP {
+                        nodes.truncate(id.to_u64())
+                        rim[i] = to
+                    } else {
+                        rim[i] = id
+                        ring.push(id)
+                    }
+                }
+            }
+        }
+    }
+    let hub = nodes.len().to_u32()
+    nodes.push(silk_node(hx, hy, 0.05, 0))
+
+    // How many rows fit on each spoke. Row 0 is the innermost.
+    let gap = spacing * 1.25
+    let count: Vec<u64> = []
+    let whole = ROWS
+    let most: u64 = 0
+    for i in 0..n {
+        let room = distance(nodes, hub, rim[i]) - 0.10
+        let c: u64 = 1
+        while c < ROWS && inner(uy[i]) + gap * (c.to_f64() + 1.0 - i.to_f64() / spokes.to_f64()) < room { c += 1 }
+        count.push(c)
+        whole = std.num.min(whole, c)
+        most = std.num.max(most, c)
+    }
+
+    // Lay the arcs below the middle, then those above, then the whole turns in toward the hub.
+    let at: Vec<u32> = Vec.filled<u32>(n * ROWS, NOWHERE)
+    let sticky: Vec<Thread> = []
+    for half in 0..2 {
+        let row = most
+        let last = NOWHERE
+        let last_spoke: u64 = 0
+        let back = false
+        while row > whole {
+            row -= 1
+            let before = NOWHERE
+            let first = true
+            // The arc below runs through the first half of the spokes, and the arc above through the second.
+            for step in 0..n / 2 + 1 {
+                let s = if back { n / 2 - step } else { step }
+                let i = (s + half * (n / 2)) % n
+                let mine = (uy[i] > 0.0) == (half == 0)
+                if mine && count[i] > row {
+                    let id = nodes.len().to_u32()
+                    let away = inner(uy[i]) + gap * (row.to_f64() + 1.0 - i.to_f64() / spokes.to_f64() + r.range(-0.05, 0.05))
+                    nodes.push(silk_node(hx + ux[i] * away, hy + uy[i] * away, 0.01, 0))
+                    at[i * ROWS + row] = id
+                    if first {
+                        // She turns back along the next spoke when the row above ended one spoke short.
+                        let apart = std.num.max(i, last_spoke) - std.num.min(i, last_spoke)
+                        if last != NOWHERE && apart == 1 { join(nodes, mut sticky, last, id, SPIRAL) }
+                    }
+                    first = false
+                    join(nodes, mut sticky, before, id, SPIRAL)
+                    before = id
+                    last_spoke = i
+                } else { before = NOWHERE }
+            }
+            last = before
+            back = !back
+        }
+    }
+    let before = NOWHERE
+    let row = whole
+    while row > 0 {
+        row -= 1
+        for i in 0..n {
+            let id = nodes.len().to_u32()
+            let away = inner(uy[i]) + gap * (row.to_f64() + 1.0 - i.to_f64() / spokes.to_f64() + r.range(-0.05, 0.05))
+            nodes.push(silk_node(hx + ux[i] * away, hy + uy[i] * away, 0.01, 0))
+            at[i * ROWS + row] = id
+            join(nodes, mut sticky, before, id, SPIRAL)
+            before = id
+        }
+    }
+
+    for j in 0..corners { lay(nodes, mut threads, j, corners + j, FRAME, Silk {}, 0) }
+    for k in 0..ring.len() { lay(nodes, mut threads, ring[k], ring[(k + 1) % ring.len()], FRAME, Silk {}, 0) }
+    let half = (spokes + 1) / 2
+    for k in 0..spokes {
+        let i = if k % 2 == 0 { k / 2 } else { half + k / 2 }.to_u64()
+        let from = rim[i]
+        let c = count[i]
+        while c > 0 {
+            c -= 1
+            lay(nodes, mut threads, from, at[i * ROWS + c], RADIAL, Silk {}, 0)
+            from = at[i * ROWS + c]
+        }
+        lay(nodes, mut threads, from, hub, RADIAL, Silk {}, 0)
+    }
+    for i in 0..sticky.len() { threads.push(sticky[i].clone()) }
+
+    // The temporary spiral, from the hub outward, on every third row.
+    let temp: Vec<Thread> = []
+    let row: u64 = 1
+    while row < most {
+        for step in 0..n {
+            let i = n - 1 - step
+            if i > 0 { join(nodes, mut temp, at[i * ROWS + row], at[(i - 1) * ROWS + row], TEMP) }
+        }
+        if row + 3 < most { join(nodes, mut temp, at[row], at[(n - 1) * ROWS + row + 3], TEMP) }
+        row += 3
+    }
+    TallWeb { web: Web { nodes, threads }, hub, temp }
+}
+
+/// Radius of the clear space around the hub. It's longer up and down, where the spokes stand closer together.
+fn inner(up: f64) -> f64 { 0.16 + 0.17 * up * up }

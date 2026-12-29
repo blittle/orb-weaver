@@ -1,0 +1,157 @@
+namespace orbweaver
+
+// A simple opponent. It sees only what a player sees and plays through `submit`,
+// so its moves are logged and replayed like anyone else's.
+
+// Skill sets how far its throws stray from where it meant to aim.
+pub const EASY: u32 = 0
+pub const NORMAL: u32 = 1
+pub const HARD: u32 = 2
+
+// Styles, so balance checks can play lopsided strategies against the normal one.
+pub const BALANCED: u32 = 0
+pub const NEVER_THROWS: u32 = 1
+pub const NEVER_MENDS: u32 = 2
+
+/// Sectors in the order insects reach them: facing the opponent first.
+const FACING: [u32; 8] = [0, 7, 1, 6, 2, 5, 3, 4]
+
+const PATH_POINTS: u64 = 40
+
+/// Choose the next move for the player whose turn it is. Never returns a move that
+/// would be refused. The same match state always gives the same choice.
+pub fn bot_move(d: Duel, nodes: [Node], threads: [Thread], skill: u32, style: u32) -> DuelMove {
+    let me = d.active
+    let plan = blueprint(d.seed)
+    let silk = d.silk[me.to_u64()]
+    if silk > 0 {
+        if style != NEVER_MENDS {
+            let s = worst_sector(threads, plan, me)
+            if s < SECTORS && can_do(nodes, threads, plan, me, REPAIR, s, silk) { return job_move(me, REPAIR, s) }
+            for s in 0..SECTORS { if can_do(nodes, threads, plan, me, REPAIR, s, silk) { return job_move(me, REPAIR, s) } }
+        }
+        for level in 0..MAX_LEVEL {
+            for k in 0..FACING.len() {
+                let s = FACING[k]
+                if weakest(threads, plan, me, s) == level && can_do(nodes, threads, plan, me, REINFORCE, s, silk) { return job_move(me, REINFORCE, s) }
+            }
+        }
+        for k in 0..FACING.len() { if can_do(nodes, threads, plan, me, THICKEN, FACING[k], silk) { return job_move(me, THICKEN, FACING[k]) } }
+    }
+    if style != NEVER_THROWS {
+        // Beetles first: they open the web for the rest of the volley.
+        for k in 0..3 {
+            let kind = (2 - k).to_u32()
+            if d.hands[(me * 3 + kind).to_u64()] > 0 { return aim_throw(d, nodes, threads, kind, skill) }
+        }
+    }
+    DuelMove { player: me, action: DO_END, what: 0, angle: 0, amount: 0, when: 0 }
+}
+
+fn job_move(player: u32, job: u32, sector: u32) -> DuelMove { DuelMove { player, action: DO_JOB, what: job, angle: 0, amount: sector, when: 0 } }
+
+/// Try a job on a copy, because silk or a missing neighbor can stop it.
+fn can_do(nodes: [Node], threads: [Thread], plan: Blueprint, me: u32, job: u32, sector: u32, silk: u32) -> bool {
+    if quote(threads, plan, me, job, sector) == 0 { return false }
+    let n = nodes.to_vec()
+    let t = threads.to_vec()
+    work(mut n, mut t, plan, me, job, sector, silk) > 0
+}
+
+/// Ticks between looks at the web during a volley, by skill.
+const REACTION: [u32; 3] = [90, 40, 15]
+
+/// Choose a caught bug for a spider to wrap at any time, or NO_PREY to leave her be. She finishes
+/// one bug before the next, and picks the most silk for the time it takes.
+pub fn bot_wrap(d: Duel, prey: [Prey], me: u32, skill: u32) -> u32 {
+    let p = me.to_u64()
+    if d.phase == OVER || d.target[p] != NO_PREY || d.tick % REACTION[skill.to_u64()] != 0 { return NO_PREY }
+    let best = NO_PREY
+    let most = 0.0
+    for i in 0..prey.len() {
+        if prey[i].is_loose(me) {
+            let kind = prey[i].kind.to_u64()
+            let dx = prey[i].x - d.spider_x[p]
+            let dy = prey[i].y - d.spider_y[p]
+            let run = std.f64.sqrt(dx * dx + dy * dy) / (SPIDER_SPEED * DT)
+            let score = CATCH_SILK[kind].to_f64() / (run + (WRAP_TICKS[kind] - prey[i].wrap).to_f64())
+            if score > most {
+                most = score
+                best = i.to_u32()
+            }
+        }
+    }
+    best
+}
+
+/// The sector missing the most silk, with spokes and frame counted three times over.
+/// Returns SECTORS when nothing is broken.
+fn worst_sector(threads: [Thread], plan: Blueprint, me: u32) -> u32 {
+    let need: [u32; 8] = [0; 8]
+    for i in 0..threads.len() {
+        if threads[i].owner == me && threads[i].spun == 1 && threads[i].broken == 1 {
+            let weight = if threads[i].kind == SPIRAL { 1 } else { 3 }
+            need[plan.sector(i).to_u64()] += weight * lay_cost(plan.web.threads[i])
+        }
+    }
+    let best = SECTORS
+    let most: u32 = 0
+    for s in 0..SECTORS { if need[s.to_u64()] > most { most = need[s.to_u64()]; best = s } }
+    best
+}
+
+/// Lowest reinforcement level among a sector's unbroken threads.
+fn weakest(threads: [Thread], plan: Blueprint, me: u32, sector: u32) -> u32 {
+    let low = MAX_LEVEL
+    for i in 0..threads.len() {
+        if threads[i].owner == me && threads[i].broken == 0 && threads[i].level < low && plan.sector(i) == sector { low = threads[i].level }
+    }
+    low
+}
+
+/// Try a spread of angles at high power and take the one whose path crosses the most
+/// of the other web, then miss by an amount that depends on skill.
+fn aim_throw(d: Duel, nodes: [Node], threads: [Thread], kind: u32, skill: u32) -> DuelMove {
+    let r = Rng.new(d.seed ^ (d.moves * 7919 + 104729))
+    let me = d.active
+    let power = if skill == HARD { 95 + r.pick(6) } else { if skill == NORMAL { 80 + r.pick(21) } else { 55 + r.pick(46) } }
+    let best: i32 = 10
+    let most = -1.0
+    for k in 0..16 {
+        let angle = k.to_i32() * 3 - 12
+        let score = crossing(d, nodes, threads, DuelMove { player: me, action: DO_THROW, what: kind, angle, amount: power, when: 0 }) * r.range(0.8, 1.0)
+        if score > most {
+            most = score
+            best = angle
+        }
+    }
+    let miss: u32 = if skill == HARD { 1 } else { if skill == NORMAL { 4 } else { 11 } }
+    let angle = best + r.pick(2 * miss + 1).to_i32() - miss.to_i32()
+    DuelMove { player: me, action: DO_THROW, what: kind, angle, amount: power, when: 0 }
+}
+
+/// How much of the other web a throw's path would cross. Spokes count most.
+fn crossing(d: Duel, nodes: [Node], threads: [Thread], m: DuelMove) -> f64 {
+    let path: [f64; 80] = [0.0; 80]
+    if aim_duel(mut path, d, m) == 0 { return 0.0 }
+    let total = 0.0
+    for i in 0..threads.len() {
+        if threads[i].owner != m.player && threads[i].broken == 0 && threads[i].kind != FRAME {
+            let a = nodes[threads[i].a.to_u64()].clone()
+            let b = nodes[threads[i].b.to_u64()].clone()
+            for k in 0..PATH_POINTS - 1 {
+                let px = path[k * 2]
+                let py = path[k * 2 + 1]
+                let qx = path[k * 2 + 2]
+                let qy = path[k * 2 + 3]
+                if turn(px, py, qx, qy, a.x, a.y) != turn(px, py, qx, qy, b.x, b.y) && turn(a.x, a.y, b.x, b.y, px, py) != turn(a.x, a.y, b.x, b.y, qx, qy) {
+                    total += if threads[i].kind == RADIAL { 3.0 } else { 1.0 }
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Which side of the line from p to q a point lies on.
+fn turn(px: f64, py: f64, qx: f64, qy: f64, x: f64, y: f64) -> bool { (qx - px) * (y - py) - (qy - py) * (x - px) > 0.0 }

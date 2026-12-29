@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare sounds</title>
+<style>
+  body { margin: 0; background: #10150f; color: #eef0e6; font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 0; } p { margin: 0; color: #b9bfae; }
+  section { margin-top: 28px; } .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  button { min-width: 52px; min-height: 44px; padding: 0 16px; border: 1px solid #4a5344; border-radius: 8px; background: #1b2219; color: inherit; font: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #efe9d3; color: #14180f; }
+  .about { margin-top: 6px; font-size: 14px; min-height: 21px; }
+  button:focus-visible { outline: 2px solid #e8c46a; outline-offset: 2px; }
+</style>
+<main>
+  <h1>Compare sounds</h1>
+  <p id="note">Now is the sound made in code. The letters are the new ones. Click again to stop.</p>
+  <div id="list"></div>
+</main>
+<script type="module">
+import { makeSounds } from "./sound.js";
+const list = document.getElementById("list"), note = document.getElementById("note");
+let ctx = null, sounds = null, stop = null, pressed = null, turn = 0;
+const quiet = () => { turn++; stop?.(); stop = null; pressed?.setAttribute("aria-pressed", "false"); pressed = null; };
+async function press(button, begin) {
+  const again = pressed === button; quiet(); if (again) return;
+  if (!ctx) { ctx = new AudioContext(); sounds = makeSounds(ctx); sounds.master.gain.value = 0.7; } ctx.resume();
+  pressed = button; button.setAttribute("aria-pressed", "true"); const mine = turn;
+  try { const end = await begin(); if (mine === turn) stop = end; else end(); } catch (e) { if (mine === turn) quiet(); note.textContent = `That one would not play: ${e.message}`; }
+}
+// The game's own version at its true pitch, turned up to match the new ones.
+const BOOST = [2.9, 3.8, 4.3, 1.6], current = (kind, soft) => () => { sounds.master.gain.value = 0.7 * BOOST[kind] * (soft ? 0.22 : 1); const w = sounds.wings(kind, 0); w.set(1); return () => w.end(); };
+// A short sound from the game, repeated with a gap.
+const LIFT = { bird: 4.9, alarm: 7, wingsBy: 3.6 }, again = name => () => { sounds.master.gain.value = 0.7 * LIFT[name]; const go = () => sounds[name](0); go(); const timer = setInterval(go, 2600); return () => clearInterval(timer); };
+const take = file => async () => {
+  const r = await fetch(`audio/test/${file}`, { cache: "no-store" }); if (!r.ok) throw new Error("the file is missing");
+  const s = ctx.createBufferSource(), g = ctx.createGain(); s.buffer = await ctx.decodeAudioData(await r.arrayBuffer()); s.loop = true;
+  g.gain.setValueAtTime(0, ctx.currentTime); g.gain.linearRampToValueAtTime(0.7, ctx.currentTime + 0.05); s.connect(g).connect(ctx.destination); s.start();
+  return () => { g.gain.setTargetAtTime(0, ctx.currentTime, 0.04); s.stop(ctx.currentTime + 0.3); };
+};
+const read = async name => { const r = await fetch(`audio/test/${name}.json`, { cache: "no-store" }).catch(() => null); return r?.ok ? Object.values(await r.json()) : []; };
+const all = [...await read("birds"), ...await read("index")]; if (!all.length) note.textContent = "No new sounds have been made yet.";
+for (const sound of all) {
+  const section = document.createElement("section"), title = document.createElement("h2"), aim = document.createElement("p"), about = document.createElement("p"), row = document.createElement("div"); row.className = "row"; title.textContent = sound.label; aim.textContent = sound.aim + (sound.chosen === undefined ? "" : `. In the game: ${String.fromCharCode(65 + sound.chosen)}`);
+  const add = (text, begin, hint) => { const b = document.createElement("button"); b.textContent = text; b.title = hint; b.onmouseenter = b.onfocus = () => { about.textContent = hint; }; b.setAttribute("aria-label", `${sound.label}, ${text}`); b.setAttribute("aria-pressed", "false"); b.onclick = () => press(b, begin); row.append(b); };
+  add("Now", sound.now ? again(sound.now) : current(sound.wings, sound.soft), sound.chosen === undefined ? "The sound in the game today" : "The old sound, made in code"); sound.takes.forEach((t, i) => add(String.fromCharCode(65 + i), take(t.file), t.prompt)); about.className = "about"; about.textContent = "\u00a0"; section.append(title, aim, row, about); list.append(section);
+}
+</script>
+</html>

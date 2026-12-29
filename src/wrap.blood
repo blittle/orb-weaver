@@ -1,0 +1,144 @@
+namespace orbweaver
+
+// The volley's second half: caught bugs bite through silk until the web's spider
+// reaches them and wraps them. Players choose which bug she runs to.
+
+pub const NO_PREY: u32 = 4294967295
+/// How fast a spider runs, in world units per second.
+pub const SPIDER_SPEED: f64 = 1.6
+/// How close she must be to wrap.
+pub const WRAP_REACH: f64 = 0.12
+/// Ticks to wrap a gnat, moth, beetle, or butterfly.
+pub const WRAP_TICKS: [u32; 4] = [24, 48, 96, 120]
+/// Ticks between bites for a loose gnat, moth, beetle, or butterfly.
+pub const BITE_TICKS: [u32; 4] = [150, 80, 50, 20]
+/// Threads torn by each bite. A butterfly's wings thrash through a whole patch.
+pub const BITE_SIZE: [u32; 4] = [1, 1, 1, 3]
+/// Ticks a loose gnat, moth, or beetle can struggle before it tears free and flies off. The last is a butterfly.
+pub const ESCAPE_TICKS: [u32; 4] = [1800, 1500, 1200, 1200]
+/// Ticks a wrapped bug hangs in the web before the spider has put it away.
+pub const STORE_TICKS: u32 = 240
+/// How far a bite reaches past a bug's body.
+pub const BITE_REACH: f64 = 0.08
+/// A butterfly's wings reach further.
+pub const WING_REACH: f64 = 0.24
+/// Speed a bug gains by kicking as it bites.
+pub const KICK: f64 = 0.5
+
+pub fn Prey.is_wrapped(p: Prey) -> bool { p.wrap >= WRAP_TICKS[p.kind.to_u64()] }
+
+/// Whether this bug is stuck in `owner`'s web and still fighting.
+pub fn Prey.is_loose(p: Prey, owner: u32) -> bool { p.is_out() && p.side != owner && !p.is_wrapped() && p.bonds() > 0 }
+
+/// Tear a bug out of its web. It flies off past the edge of the scene.
+fn Prey.escape(mut p: Prey) {
+    for k in 0..MAX_BONDS { p.bond[k] = NO_THREAD }
+    p.goal_x = if p.x < 0.0 { -6.0 } else { 6.0 }
+    p.goal_y = p.y - 1.5
+    p.state = FLYING
+    p.side = NOBODY_THREW
+    p.clear = 2
+}
+
+/// Move both spiders, wrap what they reach, and let every other caught bug bite.
+fn tend(mut d: Duel, nodes: [Node], mut threads: [Thread], mut prey: [Prey]) {
+    for p in 0..2 {
+        let me = p.to_u32()
+        if d.target[p] != NO_PREY && !prey[d.target[p].to_u64()].is_loose(me) { d.target[p] = NO_PREY }
+        let hub = (d.hub + me * d.nodes / 2).to_u64()
+        let chasing = d.target[p] != NO_PREY
+        let at = if chasing { d.target[p].to_u64() } else { 0 }
+        let gx = if chasing { prey[at].x } else { nodes[hub].x }
+        let gy = if chasing { prey[at].y } else { nodes[hub].y }
+        let dx = gx - d.spider_x[p]
+        let dy = gy - d.spider_y[p]
+        let far = std.f64.sqrt(dx * dx + dy * dy)
+        let stop = if chasing { WRAP_REACH * 0.8 } else { 0.0 }
+        let step = std.f64.min(SPIDER_SPEED * DT, std.f64.max(far - stop, 0.0))
+        if far > 0.0 {
+            d.spider_x[p] = d.spider_x[p] + dx / far * step
+            d.spider_y[p] = d.spider_y[p] + dy / far * step
+        }
+        if chasing && far - step <= WRAP_REACH {
+            prey[at].wrap += 1
+            // A bug she is holding cannot bite.
+            prey[at].busy = 0
+            if prey[at].is_wrapped() {
+                let pay = CATCH_SILK[prey[at].kind.to_u64()]
+                d.gain[p] += pay
+                d.silk[p] += pay
+                d.earned[p] += pay
+                d.target[p] = NO_PREY
+            }
+        }
+    }
+    for i in 0..prey.len() {
+        if prey[i].is_out() && prey[i].is_wrapped() {
+            prey[i].busy += 1
+            if prey[i].busy >= STORE_TICKS { prey[i] = Prey.empty() }
+        }
+        // A thrown bug that tears free after the volley leaves. It must not tumble on through
+        // the web and wreck what was just mended.
+        if d.phase == TURN && prey[i].is_out() && prey[i].stray == 0 && prey[i].clear == 0 && prey[i].bonds() == 0 {
+            if prey[i].is_wrapped() { prey[i].clear = 2 } else { prey[i].escape() }
+        }
+        if prey[i].side != NOBODY_THREW && prey[i].is_loose(1 - prey[i].side) {
+            prey[i].busy += 1
+            // Strays bite less, because players also have a turn to think about.
+            let every = BITE_TICKS[prey[i].kind.to_u64()] * if prey[i].stray == 1 { 3 } else { 1 }
+            if prey[i].busy % every == 0 {
+                for _ in 0..BITE_SIZE[prey[i].kind.to_u64()] { bite(prey[i], nodes, mut threads) }
+                thrash(mut prey[i])
+            }
+            if prey[i].busy >= ESCAPE_TICKS[prey[i].kind.to_u64()] { prey[i].escape() }
+        }
+    }
+}
+
+/// Value of `stray` for insects in the single-player day.
+pub const LIVING_WILD: u32 = 2
+
+/// Cut the nearest sticky thread or spoke in reach.
+fn bite(p: Prey, nodes: [Node], mut threads: [Thread]) {
+    let best = threads.len()
+    let wings = p.kind == BUTTERFLY
+    // In the single-player day, insects wreck the silk around them before they work free.
+    let spares = wings || p.stray == LIVING_WILD
+    let reach = p.radius + if wings { WING_REACH } else { BITE_REACH }
+    let near = reach * reach
+    for i in 0..threads.len() {
+        if threads[i].broken == 0 && threads[i].touches_prey() && threads[i].owner != p.side {
+            let a = threads[i].a.to_u64()
+            let b = threads[i].b.to_u64()
+            let ex = nodes[b].x - nodes[a].x
+            let ey = nodes[b].y - nodes[a].y
+            let qx = p.x - nodes[a].x
+            let qy = p.y - nodes[a].y
+            let len2 = ex * ex + ey * ey
+            if len2 > 0.0 {
+                let v = std.f64.max(0.0, std.f64.min(1.0, (qx * ex + qy * ey) / len2))
+                let gap2 = (qx - ex * v) * (qx - ex * v) + (qy - ey * v) * (qy - ey * v)
+                // Wings tear the silk around a butterfly before the silk that holds it.
+                if spares && p.holds(i.to_u32()) { gap2 = gap2 + reach * reach * 0.99 }
+                if gap2 < near {
+                    near = gap2
+                    best = i
+                }
+            }
+        }
+    }
+    if best == threads.len() { return }
+    // Its last hold gives way only when its time is up.
+    if p.stray == LIVING_WILD && p.bonds() == 1 && p.holds(best.to_u32()) { return }
+    snap(mut threads[best])
+}
+
+fn Prey.holds(p: Prey, thread: u32) -> bool {
+    for k in 0..MAX_BONDS { if p.bond[k] == thread { return true } }
+    false
+}
+
+fn thrash(mut p: Prey) {
+    let turn = (p.busy / BITE_TICKS[p.kind.to_u64()] + p.side) % 2
+    p.vx = p.vx + if turn == 0 { KICK } else { -KICK }
+}

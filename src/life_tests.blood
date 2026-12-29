@@ -1,0 +1,569 @@
+namespace orbweaver
+
+fn placed(d: Den) -> bool {
+    if d.life.w.mode == ON_LINE {
+        let k = d.life.w.tie.to_u64()
+        let dx = d.life.w.x - d.nodes[k].x
+        let dy = d.life.w.y - d.nodes[k].y
+        return std.f64.sqrt(dx * dx + dy * dy) < d.life.w.line + 0.25
+    }
+    let t = d.threads[d.life.w.thread.to_u64()].clone()
+    t.broken == 0 && d.life.w.at >= 0.0 && d.life.w.at <= 1.0
+}
+
+@tag("life")
+test "every web is laid from an anchor, ends whole, and leaves no temporary spiral" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() * 7919 + 3, t.pick(3).to_u32(), t.pick(3).to_u32(), 1.0 + t.pick(5).to_f64() * 0.35)
+    assert d.nodes.len() <= MAX_NODES && d.threads.len() <= MAX_THREADS
+    let temp: u32 = 0
+    let seen = d.life.cursor
+    while d.life.phase == BUILDING {
+        d.run(1)
+        // Everything laid so far must reach an anchor.
+        if d.life.cursor != seen {
+            seen = d.life.cursor
+            let on = attached(d.nodes, d.threads)
+            let up: u32 = 0
+            for i in 0..d.threads.len() {
+                if d.threads[i].broken == 0 {
+                    // A spoke is carried from the hub and only holds once it is tied to the frame.
+                    if d.threads[i].kind != RADIAL { assert on[d.threads[i].a.to_u64()] }
+                    if d.threads[i].kind == TEMP { up += 1 }
+                }
+            }
+            temp = std.num.max(temp, up)
+        }
+    }
+    assert temp > 12
+    for i in 0..d.threads.len() { assert (d.threads[i].broken == 1) == (d.threads[i].kind == TEMP) }
+    let want = START_ENERGY - BUILD_COST[d.life.size.to_u64()]
+    assert near(d.life.energy, want, 0.000001)
+    d.run(240)
+    let torn: u32 = 0
+    for i in 0..d.threads.len() { torn += d.threads[i].broken * d.threads[i].spun }
+    assert torn == 0
+    assert d.life.in_leaf(d.nodes)
+    assert is_finite_web(Web { nodes: d.nodes, threads: d.threads })
+}
+
+@tag("life")
+test "she reaches any standing thread, always along silk that holds" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() * 104729 + 1, 1, t.pick(3).to_u32(), 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    // Nothing else moves the web, so only walking is tested.
+    d.life.next_prey = 1000000
+    d.life.wasp = 0
+    for _ in 0..4 {
+        let k = d.life.first.to_u64() + t.pick(d.threads.len() - d.life.first.to_u64())
+        if d.threads[k].broken == 0 {
+            let a = d.threads[k].a.to_u64()
+            let b = d.threads[k].b.to_u64()
+            assert d.go((d.nodes[a].x + d.nodes[b].x) * 0.5, (d.nodes[a].y + d.nodes[b].y) * 0.5) == DONE
+            let ticks: u32 = 0
+            while d.life.w.goal != NONE {
+                d.run(1)
+                ticks += 1
+                assert placed(d)
+                assert ticks < 1400
+            }
+            assert d.life.w.lost == 0 && d.life.w.mode == ON_SILK
+        }
+    }
+    // Her weight never tears the web.
+    for i in 0..d.threads.len() { assert d.threads[i].broken == 0 || d.threads[i].spun == 0 }
+}
+
+@tag("life")
+test "she finds another way, or catches herself, when silk is cut" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() * 31 + 5, 1, 1, 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    d.life.next_prey = 1000000
+    d.life.wasp = 0
+    let fell = false
+    for i in 0..12 {
+        let _ = d.go(between(mut t, -0.8, 0.8), between(mut t, -0.8, 0.8))
+        d.run(40)
+        // Cut the thread under her every third time, and any other the rest.
+        let k = if i % 3 == 0 && d.life.w.mode == ON_SILK { d.life.w.thread.to_u64() } else { d.life.first.to_u64() + t.pick(d.threads.len() - d.life.first.to_u64()) }
+        if d.threads[k].kind != TWIG { snap(mut d.threads[k]) }
+        for _ in 0..90 {
+            d.run(1)
+            assert placed(d)
+            if d.life.w.mode == ON_LINE { fell = true }
+        }
+    }
+    assert fell
+    d.run(600)
+    assert d.life.w.mode == ON_SILK
+}
+
+@tag("life")
+test "the same orders give the same day, and native matches the browser" {
+    let h = life_hash_check()
+    assert h == life_hash_check()
+    assert h == 11029400172914701992
+}
+
+@tag("life")
+test "a bird never takes her from the leaf or without its full warning" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 11, 0, 0, 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    let hide = t.pick(2) == 0
+    let _ = d.order(if hide { GO_LEAF } else { GO_HUB }, 0)
+    d.life.p.due = NONE
+    d.life.m.due = NONE
+    let warned: u32 = 0
+    let watched: u32 = 0
+    for _ in 0..19000 {
+        d.life.energy = 60.0
+        let was = d.life.bird
+        d.run(1)
+        if d.life.bird == WARNING { warned += 1 }
+        if d.life.bird == WATCHING { watched += 1 }
+        if d.life.fate == TAKEN {
+            assert !hide && warned >= WARN_TICKS - 2 && watched > 120 && was == STRIKING
+            return
+        }
+    }
+    assert warned > 0
+    if hide { assert d.life.phase != NIGHT }
+}
+
+/// Put one insect in the web and see it through to a meal. False if it got away first.
+fn meal(kind: u32, seed: u32) -> bool {
+    let d = Den.new(seed, 1, 1)
+    d.build()
+    let _ = d.order(GO_HUB, 0)
+    d.run(400)
+    d.life.next_prey = 1000000
+    d.life.wasp = 0
+    for i in 0..MAX_PREY { d.prey[i] = Prey.empty() }
+    let h = d.life.hub.to_u64()
+    d.prey[0] = Prey.of(kind, d.nodes[h].x + 0.8, d.nodes[h].y + 0.12, -1.5, 0.0)
+    d.prey[0].side = NOBODY_THREW
+    d.prey[0].goal_x = d.nodes[h].x - 0.6
+    d.prey[0].goal_y = d.nodes[h].y + 0.1
+    d.prey[0].stray = LIVING_WILD
+    let wait: u32 = 0
+    while !d.prey[0].is_held() && wait < 500 {
+        d.run(1)
+        wait += 1
+    }
+    if !d.prey[0].is_held() { return false }
+    if kind == WASP {
+        let had = d.life.energy
+        assert d.order(BITING, 0) == DONE
+        let late: u32 = 0
+        while d.life.stunned == 0 && d.prey[0].is_held() && late < 600 {
+            d.run(1)
+            late += 1
+        }
+        if d.life.stunned == 0 { return false }
+        assert d.life.energy < had - STING + 1.0
+        d.run(200)
+        if !d.prey[0].is_held() { return false }
+    }
+    assert d.order(EATING, 0) == NOT_NOW
+    assert d.order(if kind == BEETLE || kind == WASP { WRAPPING } else { BITING }, 0) == DONE
+    let ticks: u32 = 0
+    while d.prey[0].wrap == FIGHTING && ticks < 900 {
+        d.run(1)
+        ticks += 1
+    }
+    if d.prey[0].wrap == FIGHTING { return false }
+    if kind % 2 == 0 {
+        assert d.order(FETCHING, 0) == DONE
+        d.run(200)
+        // She heads home by herself.
+        assert d.life.load == kind + 1
+    } else { assert d.order(EATING, 0) == DONE }
+    d.run(1900)
+    assert d.life.caught[kind.to_u64()] == 1
+    assert near(d.life.eaten, FOOD[kind.to_u64()], 0.001)
+    true
+}
+
+@tag("life")
+test "wrapping, biting, eating, and carrying pay once, and a wasp stings" {
+    for kind in 0..5 {
+        let fed: u32 = 0
+        for seed in 21..27 { if meal(kind.to_u32(), seed.to_u32()) { fed += 1 } }
+        assert kind.to_u32() * 10 + fed >= kind.to_u32() * 10 + 2
+    }
+}
+
+@tag("life")
+test "mending lays torn silk again and costs its length" {
+    let d = Den.new(4, 1, 1)
+    d.build()
+    d.life.next_prey = 1000000
+    d.life.wasp = 0
+    d.run(200)
+    let h = d.life.hub.to_u64()
+    let x = d.nodes[h].x + 0.5
+    let y = d.nodes[h].y + 0.1
+    tear_hole(d.nodes, mut d.threads, x, y)
+    let torn = count_broken(d.threads)
+    d.run(120)
+    assert mend(mut d.life, d.nodes, d.threads, x, y) == DONE
+    d.run(1200)
+    assert d.life.doing == IDLE
+    assert count_broken(d.threads) + 8 < torn
+    assert d.life.energy < START_ENERGY - BUILD_COST[1] - 0.2
+    assert mend(mut d.life, d.nodes, d.threads, 9.0, 9.0) == NOTHING_THERE
+}
+
+@tag("life")
+test "energy stays in range and the day always ends" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() * 17 + 2, t.pick(3).to_u32(), t.pick(3).to_u32(), 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    let left: u32 = 48000
+    while d.life.phase != NIGHT && left > 0 {
+        left -= 1
+        if left % 90 == 0 {
+            let what = t.pick(16).to_u32()
+            let slot = t.pick(MAX_PREY).to_u32()
+            if t.pick(3) == 0 { let _ = d.go(between(mut t, -1.5, 1.5), between(mut t, -1.5, 1.5)) } else { let _ = d.order(what, slot) }
+        }
+        d.run(1)
+        assert d.life.energy >= 0.0 && d.life.energy <= FULL
+        if d.life.phase != NIGHT { assert placed(d) }
+    }
+    assert d.life.phase == NIGHT
+    assert is_finite_web(Web { nodes: d.nodes, threads: d.threads })
+}
+
+@tag("life")
+test "Portia never pounces without her full crouch, and only on a spider within reach" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 31, 2, t.pick(3).to_u32(), 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    d.life.m.due = NONE
+    let place = t.pick(3)
+    let _ = d.order(if place == 0 { GO_LEAF } else { GO_HUB }, 0)
+    let crouched: u32 = 0
+    let came = false
+    for i in 0..18000 {
+        d.life.energy = 60.0
+        // Keep the bird out of it.
+        d.life.bird = AWAY
+        d.life.bird_left = 5000
+        if d.life.phase != DAY { break }
+        d.run(1)
+        if d.life.p.state != GONE { came = true }
+        if d.life.p.state == CROUCHING { crouched += 1 } else { if d.life.fate != POUNCED { crouched = 0 } }
+        if d.life.fate == POUNCED {
+            let dx = d.life.w.x - d.life.p.w.x
+            let dy = d.life.w.y - d.life.p.w.y
+            assert crouched >= CROUCH_TICKS - 1
+            assert dx * dx + dy * dy < POUNCE_REACH * POUNCE_REACH + 0.01
+            return
+        }
+    }
+    assert came
+}
+
+@tag("life")
+test "dropping saves her from a crouching Portia, and shaking drives Portia off" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 77, 2, 1, 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    d.life.m.due = NONE
+    let shake = t.pick(2) == 0
+    let _ = d.order(GO_HUB, 0)
+    let done: u32 = 0
+    for i in 0..17000 {
+        d.life.energy = 60.0
+        d.life.bird = AWAY
+        d.life.bird_left = 5000
+        if d.life.phase != DAY { break }
+        let was = d.life.p.state
+        d.run(1)
+        if shake && was == GONE && d.life.p.state == STALKING { assert d.order(SHAKE_ON, 0) == DONE }
+        if !shake && was == STALKING && d.life.p.state == CROUCHING { assert d.order(DROP_DOWN, 0) == DONE }
+        if was != GONE && d.life.p.state == GONE {
+            done += 1
+            if shake { let _ = d.order(SHAKE_OFF, 0) } else { let _ = d.order(CLIMB_UP, 0) }
+        }
+        assert d.life.fate != POUNCED
+    }
+    assert done > 0
+}
+
+@tag("life")
+test "a dive misses only a spider in her leaf or one that moves after it begins" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 131, 1, 2, 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    let early = t.pick(2) == 0
+    let _ = d.order(GO_HUB, 0)
+    d.life.p.due = NONE
+    d.life.m.due = NONE
+    for i in 0..17000 {
+        d.life.energy = 60.0
+        if d.life.phase != DAY { break }
+        let was = d.life.bird
+        // Hanging there before the dive is no protection.
+        if early && was == WATCHING && d.life.w.stay == 0 { let _ = d.order(DROP_DOWN, 0) }
+        d.run(1)
+        if !early && was == WATCHING && d.life.bird == STRIKING {
+            let order = if d.life.w.stay == 1 { CLIMB_UP } else { DROP_DOWN }
+            if d.order(order, 0) == DONE {
+                for j in 0..DIVE_TICKS[0] { if d.life.bird == STRIKING { d.run(1) } }
+                assert d.life.fate != TAKEN
+                return
+            }
+        }
+        if early && was == STRIKING && d.life.bird != STRIKING {
+            assert d.life.fate == TAKEN
+            return
+        }
+    }
+}
+
+@tag("life")
+test "the mud dauber never finds her in the leaf, and dropping does not shake her off" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 211, t.pick(3).to_u32(), t.pick(3).to_u32(), 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    d.life.p.due = NONE
+    let hide = t.pick(2) == 0
+    let _ = d.order(if hide { GO_LEAF } else { GO_HUB }, 0)
+    let came = false
+    let dropped = false
+    for i in 0..15000 {
+        d.life.energy = 60.0
+        d.life.bird = AWAY
+        d.life.bird_left = 5000
+        if d.life.phase != DAY { break }
+        d.run(1)
+        if d.life.m.state != QUIET { came = true }
+        if hide { assert d.life.m.state != CHASING }
+        if d.life.m.state == CHASING && !dropped { dropped = d.order(DROP_DOWN, 0) == DONE }
+        // It hovers, locked on, before it can sting.
+        if d.life.fate == STUNG { assert !hide && dropped && d.life.m.locked >= LOCK_TICKS }
+        if d.life.phase == NIGHT { break }
+    }
+    assert came
+    if hide { assert d.life.fate == ALIVE }
+}
+
+@tag("life")
+test "hunters join day by day, and only a new day can be set" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 307, t.pick(3).to_u32(), 1, 1.0 + t.pick(5).to_f64() * 0.35)
+    let day = 1 + t.pick(4).to_u32()
+    assert !dawn(mut d.life, 0, 60.0, false) && !dawn(mut d.life, day, 20.0, false)
+    assert dawn(mut d.life, day, 70.0, false)
+    d.build()
+    assert !dawn(mut d.life, day, 60.0, false)
+    let _ = d.order(GO_LEAF, 0)
+    for i in 0..18000 {
+        d.life.energy = 60.0
+        if d.life.phase != DAY { break }
+        d.run(1)
+    }
+    if day == 1 { assert d.life.p.visits == 0 }
+    if day < 3 { assert d.life.m.visits == 0 }
+    assert d.life.m.visits <= DAUBER_VISITS[(day - 1).to_u64()]
+}
+
+@tag("life")
+test "home stays the same all her life, but her days differ, and a web never takes all she has" (seed: u64, mut t: std.Tape) {
+    let size = t.pick(3).to_u32()
+    let tall = 1.0 + t.pick(5).to_f64() * 0.35
+    let first = Den.shaped(seed.to_u32() + 611, 1, size, tall)
+    let later = Den.shaped(seed.to_u32() + 611, 1, size, tall)
+    assert dawn(mut first.life, 1, 60.0, false)
+    assert dawn(mut later.life, 2 + t.pick(5).to_u32(), 25.0, true)
+    assert first.life.leaf == later.life.leaf && first.nodes.len() == later.nodes.len()
+    let k = first.life.leaf.to_u64()
+    assert first.nodes[k].x == later.nodes[k].x && first.nodes[k].y == later.nodes[k].y
+    assert first.life.rng != later.life.rng
+    later.build()
+    assert later.life.phase == DAY
+    assert later.life.energy > 25.0 * (1.0 - THRIFT) - 1.0
+}
+
+@tag("life")
+test "a bird may spit out only the spiny one, and that costs her" (seed: u64, mut t: std.Tape) {
+    let kind = t.pick(3).to_u32()
+    let d = Den.shaped(seed.to_u32() + 71, 1, kind, 1.0 + t.pick(5).to_f64() * 0.35)
+    d.build()
+    let _ = d.order(GO_HUB, 0)
+    d.life.p.due = NONE
+    d.life.m.due = NONE
+    for _ in 0..16000 {
+        if d.life.phase == NIGHT { break }
+        d.life.energy = 60.0
+        d.life.bird = STRIKING
+        d.life.bird_left = 1
+        d.life.dives = 1
+        d.life.low = d.life.w.stay
+        if d.life.in_leaf(d.nodes) { d.run(1) } else {
+            d.run(1)
+            if d.life.fate == TAKEN { return }
+            assert kind == SPINY && d.life.bird == LEAVING
+            assert d.life.energy < 60.0 - PECKED + 0.01 && d.life.energy > 60.0 - PECKED - 1.0
+            return
+        }
+    }
+}
+
+@tag("life")
+test "a male mates only with a quiet spider at the center, and shaking drives him off" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 401, 1, 1, 1.0 + t.pick(5).to_f64() * 0.35)
+    assert dawn(mut d.life, SUITOR_DAY, 60.0, false)
+    d.build()
+    d.life.p.due = NONE
+    d.life.m.due = NONE
+    let way = t.pick(3)
+    let _ = d.order(if way == 1 { GO_LEAF } else { GO_HUB }, 0)
+    let came = false
+    for i in 0..17000 {
+        d.life.energy = 60.0
+        d.life.bird = AWAY
+        d.life.bird_left = 5000
+        if d.life.phase != DAY || d.life.mated == 1 { break }
+        let was = d.life.s.state
+        d.run(1)
+        if was == ABSENT && d.life.s.state == COURTING {
+            came = true
+            if way == 2 { assert d.order(SHAKE_ON, 0) == DONE }
+        }
+    }
+    assert came
+    assert (d.life.mated == 1) == (way == 0)
+    if way == 0 {
+        // He lingers within reach, so she can make a meal of him.
+        assert d.order(BITE_HIM, 0) == DONE && d.life.supper == 1 && d.life.s.state == ABSENT
+    }
+}
+
+@tag("life")
+test "eggs need a mate, dusk, and the leaf, and cost what they are worth" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 503, 1, CROSS, 1.0 + t.pick(5).to_f64() * 0.35)
+    let mated = t.pick(4) != 0
+    assert dawn(mut d.life, 1, 80.0, mated)
+    d.build()
+    d.life.bird = AWAY
+    d.life.bird_left = 100000
+    let _ = d.order(GO_LEAF, 0)
+    assert d.order(LAY, 0) == NOT_NOW
+    for i in 0..18000 { if d.life.phase == DAY { d.run(1) } }
+    assert d.life.phase == DUSK
+    d.life.energy = 60.0
+    assert (d.order(LAY, 0) == DONE) == mated
+    if !mated { return }
+    d.run(300)
+    assert d.life.eggs >= 145 && d.life.eggs <= 151
+    assert d.life.energy > 43.0 && d.life.energy < 45.1
+    assert d.order(STOP_LAYING, 0) == DONE && d.order(SLEEP, 0) == DONE
+    assert d.life.fate == ALIVE
+}
+
+@tag("life")
+test "nothing she does outlasts her last day, and she has time to lay" (seed: u64, mut t: std.Tape) {
+    let which = t.pick(3).to_u32()
+    let way = t.pick(4)
+    let d = Den.shaped(seed.to_u32() + 709, t.pick(3).to_u32(), t.pick(3).to_u32(), 1.0 + t.pick(5).to_f64() * 0.35)
+    assert !make_last(mut d.life, 3)
+    assert dawn(mut d.life, 6, 80.0, true) && make_last(mut d.life, which)
+    d.build()
+    assert !make_last(mut d.life, which)
+    // Keep the ordinary hunters off, so that only the ending can kill her.
+    for i in 0..18000 {
+        if d.life.waned == 0 && d.life.phase == DAY {
+            d.life.bird = AWAY
+            d.life.bird_left = 100000
+            d.life.p.due = NONE
+            d.life.m.due = NONE
+            d.life.s.due = NONE
+            d.life.energy = 70.0
+            d.run(1)
+        }
+    }
+    assert d.life.waned > 0 && d.life.phase == DAY && d.life.clock >= WANE_FROM
+    let laying = false
+    let ticks: u32 = 0
+    for i in 0..7000 {
+        if d.life.phase != NIGHT {
+            if i % 60 == 0 {
+                // Sit in the leaf and lay, hang on her line, run about, or stay where she is.
+                if way == 0 && !laying {
+                    if d.order(LAY, 0) == DONE { laying = true } else { if d.life.w.goal == NONE { let _ = d.order(GO_LEAF, 0) } }
+                }
+                if way == 1 { let _ = d.order(DROP_DOWN, 0) }
+                if way == 2 { let _ = d.go(t.pick(200).to_f64() * 0.01 - 1.0, t.pick(200).to_f64() * 0.01 - 1.0) }
+                assert d.order(SLEEP, 0) != DONE
+            }
+            d.run(1)
+            ticks += 1
+        }
+    }
+    assert d.life.phase == NIGHT && d.life.fate == FROZEN + which
+    assert ticks > 1800
+    if way == 0 { assert d.life.eggs >= 100 }
+}
+
+@tag("life")
+test "an ordinary day never ends her this way" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 811, t.pick(3).to_u32(), t.pick(3).to_u32(), 1.0 + t.pick(5).to_f64() * 0.35)
+    assert dawn(mut d.life, 1 + t.pick(8).to_u32(), 80.0, false)
+    d.build()
+    for i in 0..22000 { if d.life.phase != NIGHT { d.run(1) } }
+    assert d.life.phase == NIGHT && d.life.waned == 0 && d.life.fate <= STUNG
+}
+
+@tag("life")
+test "a tall web is taller than wide, evenly spaced, and hangs together" (seed: u64, mut t: std.Tape) {
+    let size = t.pick(3).to_u32()
+    let tall = 1.2 + t.pick(121).to_f64() * 0.01
+    let w = weave(seed.to_u32(), size, tall)
+    assert w.web.nodes.len() <= MAX_NODES && w.web.threads.len() <= MAX_THREADS
+    let left = 9.0
+    let right = -9.0
+    let top = 9.0
+    let bottom = -9.0
+    let met: Vec<bool> = Vec.filled<bool>(w.web.nodes.len(), false)
+    met[w.hub.to_u64()] = true
+    let gap = SIZE_SPACING[size.to_u64()] * SIZE_SCALE[size.to_u64()] * 1.25
+    for i in 0..w.web.nodes.len() {
+        let n = w.web.nodes[i].clone()
+        if n.pinned == 0 {
+            left = std.f64.min(left, n.x)
+            right = std.f64.max(right, n.x)
+            top = std.f64.min(top, n.y)
+            bottom = std.f64.max(bottom, n.y)
+        }
+    }
+    let ratio = (bottom - top) / (right - left)
+    assert ratio > tall * 0.8 && ratio < tall * 1.25
+    let sticky: Vec<bool> = Vec.filled<bool>(w.web.nodes.len(), false)
+    for i in 0..w.web.threads.len() {
+        let k = w.web.threads[i].clone()
+        assert k.a != k.b
+        if k.kind == SPIRAL {
+            sticky[k.a.to_u64()] = true
+            sticky[k.b.to_u64()] = true
+        }
+    }
+    for i in 0..w.web.threads.len() {
+        let k = w.web.threads[i].clone()
+        // Neighboring rows on a spoke stay about one gap apart, whichever way the spoke points.
+        if k.kind == RADIAL && sticky[k.a.to_u64()] && sticky[k.b.to_u64()] {
+            let far = distance(w.web.nodes, k.a, k.b)
+            assert far > gap * 0.85 && far < gap * 1.15
+        }
+    }
+    for _ in 0..60 {
+        for i in 0..w.web.threads.len() {
+            let k = w.web.threads[i].clone()
+            if k.kind == FRAME || k.kind == RADIAL {
+                if met[k.a.to_u64()] || met[k.b.to_u64()] {
+                    met[k.a.to_u64()] = true
+                    met[k.b.to_u64()] = true
+                }
+            }
+        }
+    }
+    for i in 0..w.web.nodes.len() { assert met[i] || w.web.nodes[i].pinned == 1 }
+    let d = Den.new(1, 1, 1)
+    assert !begin_life(mut d.life, mut d.nodes, mut d.threads, mut d.prey, 1, 1, 1, 0.9)
+    assert !begin_life(mut d.life, mut d.nodes, mut d.threads, mut d.prey, 1, 1, 1, 2.5)
+}

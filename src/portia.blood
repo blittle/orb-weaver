@@ -1,0 +1,164 @@
+namespace orbweaver
+
+// Portia, a jumping spider that hunts other spiders. She plucks the web like stuck prey,
+// creeps closer while something else shakes it, and pounces on a spider that comes near.
+
+pub const GONE: u32 = 0
+pub const STALKING: u32 = 1
+pub const CROUCHING: u32 = 2
+pub const RETREATING: u32 = 3
+
+/// How near she must be to crouch, and how far a pounce carries.
+pub const POUNCE_FROM: f64 = 0.42
+pub const POUNCE_REACH: f64 = 0.62
+/// Ticks she crouches first. This is the whole warning.
+pub const CROUCH_TICKS: u32 = 90
+pub const PATIENCE: u32 = 5400
+/// Ticks she stays where she came in, only plucking.
+pub const OPENING: u32 = 540
+/// Her pace as a share of the orb weaver's: hidden by other shaking, and when she grows impatient.
+pub const MASKED_PACE: f64 = 0.11
+pub const BARE_PACE: f64 = 0.045
+/// Ticks between plucks when she plays a gnat or a beetle. Real prey never keeps such even time.
+pub const LIGHT_BEAT: u32 = 30
+pub const HEAVY_BEAT: u32 = 132
+/// Seconds of shaking she can stand are drawn from this range.
+pub const NERVE: [f64; 2] = [1.6, 3.2]
+
+/// 1688 bytes: her walker, then one f64 and eight u32 values.
+@repr(C)
+pub struct Portia {
+    w: Walker // byte 0
+    nerve: f64 // 1648, seconds of shaking she will still put up with
+    state: u32 // 1656
+    left: u32 // 1660, ticks left in this state
+    plucks: u32 // 1664, plucks so far
+    beat: u32 // 1668, ticks until the next pluck
+    guise: u32 // 1672, the insect she imitates: GNAT or BEETLE
+    visits: u32 // 1676
+    due: u32 // 1680, tick of the day she next comes, or NONE
+    door: u32 // 1684, node where she came in
+}
+
+pub fn Portia.new() -> Portia {
+    Portia { w: Walker.new(), nerve: 0.0, state: GONE, left: 0, plucks: 0, beat: 0, guise: GNAT, visits: 0, due: NONE, door: 0 }
+}
+
+/// She comes in where silk meets a branch, on the far side from the leaf.
+fn far_door(l: Life, nodes: [Node], threads: [Thread]) -> u32 {
+    let home = l.leaf.to_u64()
+    let best = NONE
+    let far = 0.0
+    for i in l.first.to_u64()..threads.len() {
+        if threads[i].broken == 0 && threads[i].kind != SIGNAL {
+            for side in 0..2 {
+                let n = if side == 0 { threads[i].a } else { threads[i].b }
+                let k = n.to_u64()
+                if nodes[k].pinned == 1 {
+                    let dx = nodes[k].x - nodes[home].x
+                    let dy = nodes[k].y - nodes[home].y
+                    let d = dx * dx + dy * dy
+                    if d > far {
+                        far = d
+                        best = n
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn Portia.pluck(mut p: Portia, mut nodes: [Node], threads: [Thread]) {
+    p.plucks += 1
+    p.beat = if p.guise == GNAT { LIGHT_BEAT } else { HEAVY_BEAT }
+    let t = p.w.thread.to_u64()
+    let kick = if p.guise == GNAT { 0.25 } else { 0.7 }
+    let way = if p.plucks % 2 == 0 { kick } else { 0.0 - kick }
+    for side in 0..2 {
+        let k = if side == 0 { threads[t].a.to_u64() } else { threads[t].b.to_u64() }
+        if nodes[k].pinned == 0 {
+            nodes[k].vx = nodes[k].vx + way
+            nodes[k].vy = nodes[k].vy + way * 0.6
+        }
+    }
+}
+
+fn Portia.go_away(mut p: Portia, nodes: [Node], threads: [Thread]) {
+    p.state = RETREATING
+    p.left = 600
+    if !p.w.send_home(nodes, threads, p.door) { p.left = 90 }
+}
+
+/// Something else is moving the web: stuck prey, a gust, or the orb weaver herself.
+fn masked(l: Life, prey: [Prey]) -> bool {
+    if l.w.moving == 1 || l.gust > 1.45 || (l.doing != IDLE && l.work > 0) { return true }
+    for i in 0..prey.len() { if prey[i].is_held() && prey[i].wrap == FIGHTING { return true } }
+    false
+}
+
+/// One tick of her visit. Returns true if she catches the orb weaver.
+pub fn stalk(mut l: Life, mut nodes: [Node], threads: [Thread], prey: [Prey]) -> bool {
+    if l.p.state == GONE {
+        // She keeps away while a bird is about or due.
+        if l.phase != DAY || l.p.due == NONE || l.clock < l.p.due || l.clock + 1800 > DAY_TICKS { return false }
+        if l.bird != AWAY || l.bird_left < 1200 || l.m.state != QUIET || l.s.state != ABSENT { return false }
+        let door = far_door(l, nodes, threads)
+        if door == NONE { return false }
+        l.p.door = door
+        l.p.w = Walker.new()
+        l.p.w.stand(nodes, threads, door)
+        l.p.w.catch_up(nodes, threads)
+        l.p.state = STALKING
+        l.p.left = PATIENCE
+        l.p.visits += 1
+        l.p.beat = 60
+        l.p.guise = if l.pick(2) == 0 { GNAT } else { BEETLE }
+        l.p.nerve = l.range(NERVE[0], NERVE[1])
+        l.p.due = if l.p.visits < 2 && ((l.place == 2 && l.day > 3) || l.day > FULL_DAY + 2) { l.clock + (l.range(38.0, 50.0) * 120.0).to_u32() } else { NONE }
+        return false
+    }
+    if l.p.left > 0 { l.p.left -= 1 }
+    let dx = l.w.x - l.p.w.x
+    let dy = l.w.y - l.p.w.y
+    let gap = std.f64.sqrt(dx * dx + dy * dy)
+    let out_of_reach = l.w.mode == ON_LINE
+    let pace: f64 = 0.0
+    if l.p.state == RETREATING {
+        pace = 0.9
+        if l.p.left == 0 || (l.p.w.goal == NONE && l.p.w.mode == ON_SILK) {
+            l.p.state = GONE
+            return false
+        }
+    } else {
+        if l.shaking == 1 { l.p.nerve -= DT }
+        if l.p.nerve <= 0.0 || l.bird != AWAY || l.phase != DAY || (l.p.left == 0 && l.p.state == STALKING) {
+            l.p.go_away(nodes, threads)
+            return false
+        }
+        if l.p.state == CROUCHING {
+            if l.p.left > 0 { return false }
+            if !out_of_reach && gap < POUNCE_REACH { return true }
+            l.p.go_away(nodes, threads)
+            return false
+        }
+        if !out_of_reach && gap < POUNCE_FROM && l.p.w.mode == ON_SILK {
+            l.p.state = CROUCHING
+            l.p.left = CROUCH_TICKS
+            l.p.w.goal = NONE
+            l.p.w.moving = 0
+            return false
+        }
+        // She clings while the web is being shaken at her, and waits while her quarry hangs below.
+        if l.shaking == 0 && !out_of_reach && l.p.left < PATIENCE - OPENING {
+            // A spell of plucking, then a spell of creeping.
+            let spell = l.p.left % 600
+            pace = if masked(l, prey) { MASKED_PACE } else { if spell < 260 { BARE_PACE } else { 0.0 } }
+        }
+        if l.p.left % 24 == 0 { let _ = l.p.w.send(nodes, threads, l.w.x, l.w.y, 0.5) }
+        if l.p.beat > 0 { l.p.beat -= 1 }
+        if l.p.beat == 0 && l.p.w.mode == ON_SILK && l.shaking == 0 { l.p.pluck(mut nodes, threads) }
+    }
+    l.p.w.tick(nodes, threads, pace)
+    false
+}

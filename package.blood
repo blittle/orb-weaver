@@ -1,0 +1,6 @@
+Package {
+    name: "orbweaver"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    ffi: Ffi { symbols: ["mix_seed", "spring_init", "spring_step", "spring_length", "spring_energy", "sqrt_f64", "check_trajectory", "check_sqrt", "web_node_count", "web_thread_count", "web_node_bytes", "web_thread_bytes", "web_build", "web_set_load", "web_step", "check_web", "spider_max_nodes", "spider_max_threads", "spider_build", "web_nudge", "check_spider", "world_bytes", "prey_bytes", "move_bytes", "max_prey", "max_moves", "world_start", "world_rewind", "world_throw", "world_step", "world_hash", "check_prey", "aim_path", "duel_bytes", "duel_move_bytes", "duel_max_moves", "duel_start", "duel_rewind", "duel_submit", "duel_step", "duel_quote", "duel_sector", "duel_hash", "duel_aim", "check_duel", "duel_bot", "duel_next_job", "duel_health", "duel_wrap_ticks", "life_bytes", "life_start", "life_dawn", "life_last", "life_step", "life_go", "life_mend", "life_order", "life_job", "life_hash", "check_life"] }
+}

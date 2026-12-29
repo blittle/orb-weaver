@@ -1,0 +1,190 @@
+namespace orbweaver
+
+@tag("rules")
+test "rounds pair up with mirrored wind, and the seed decides it" (seed: u64) {
+    let m = Match.new((seed * 101 + 7).to_u32())
+    for k in 0..5 {
+        m.duel.round = (2 * k + 1).to_u32()
+        weather(mut m.duel)
+        let w = m.duel.wind
+        let guest = m.duel.guest
+        assert w[0] != 0 && w[0] >= -100 && w[0] <= 100 && w[1] >= -60 && w[1] <= 60
+        m.duel.round += 1
+        weather(mut m.duel)
+        assert m.duel.wind[0] == -w[0] && m.duel.wind[1] == w[1] && m.duel.guest == guest
+    }
+}
+
+fn end_of_path(d: Duel, kind: u32) -> f64 {
+    let path: [f64; 40] = [0.0; 40]
+    assert aim_duel(mut path, d, DuelMove { player: 0, action: DO_THROW, what: kind, angle: 10, amount: 80, when: 0 }) == 20
+    path[39]
+}
+
+@tag("rules")
+test "wind bends gnats most and beetles least" {
+    let m = Match.new(6)
+    let bend: [f64; 3] = [0.0; 3]
+    for k in 0..3 {
+        m.duel.wind = [0, 0]
+        let still = end_of_path(m.duel, k.to_u32())
+        m.duel.wind = [0, -60]
+        bend[k] = still - end_of_path(m.duel, k.to_u32())
+    }
+    assert bend[0] > bend[1] * 2.0 && bend[1] > bend[2] * 2.0 && bend[2] > 0.0
+}
+
+@tag("rules")
+test "the aiming dots match the real flight in wind" {
+    let m = Match.new(6)
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    m.duel.hands = [1, 0, 0, 0, 0, 0]
+    m.duel.wind = [-80, -50]
+    m.no_strays()
+    let path: [f64; 40] = [0.0; 40]
+    let points = aim_duel(mut path, m.duel, DuelMove { player: 0, action: DO_THROW, what: GNAT, angle: 60, amount: 50, when: 0 })
+    assert points == 20
+    assert m.submit(0, DO_THROW, GNAT, 60, 50) == OK
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    for _ in 0..HUSH_TICKS { m.tick() }
+    for k in 1..12 {
+        for _ in 0..AIM_TICKS { m.tick() }
+        assert std.f64.abs(m.prey[0].x - path[k * 2]) < 0.000001
+        assert std.f64.abs(m.prey[0].y - path[k * 2 + 1]) < 0.000001
+    }
+}
+
+/// Send this round's strays away, for tests that need only thrown bugs.
+fn Match.no_strays(mut m: Match) {
+    m.duel.guest = 0
+    for i in 0..m.prey.len() { if m.prey[i].side == NOBODY_THREW { m.prey[i] = Prey.empty() } }
+}
+
+@tag("rules")
+test "strays keep to the scene and get caught during turns" {
+    let caught: [u32; 2] = [0, 0]
+    let left: u32 = 0
+    let ticks: u32 = 0
+    for seed in 1..9 {
+        let m = Match.new(seed.to_u32() * 7654321)
+        assert m.duel.guest >= 3 && m.duel.guest <= 5
+        let done: [bool; 24] = [false; 24]
+        for t in 0..3600 {
+            m.tick()
+            for i in 0..m.prey.len() {
+                if m.prey[i].side == NOBODY_THREW && m.prey[i].state == FLYING {
+                    assert std.f64.abs(m.prey[i].x) < 4.6 && std.f64.abs(m.prey[i].y) < 2.4
+                    if t > 240 {
+                        ticks += 1
+                        if m.prey[i].x < 0.0 { left += 1 }
+                    }
+                }
+                if m.prey[i].stray == 1 && m.prey[i].bonds() > 0 && !done[i] {
+                    done[i] = true
+                    caught[(1 - m.prey[i].side).to_u64()] += 1
+                }
+            }
+        }
+        assert m.duel.phase == TURN && m.duel.clock == 0
+    }
+    assert caught[0] > 0 && caught[1] > 0
+    // They use both halves of the scene.
+    assert left * 4 > ticks && left * 4 < ticks * 3
+}
+
+@tag("rules")
+test "a stray caught during a turn pays its web's owner once wrapped" {
+    let paid: u32 = 0
+    for seed in 1..9 {
+        let m = Match.new(seed.to_u32() * 7654321)
+        let at = m.prey.len()
+        let t: u32 = 0
+        while at == m.prey.len() && t < 3600 {
+            m.tick()
+            t += 1
+            for i in 0..m.prey.len() { if m.prey[i].bonds() > 0 { at = i } }
+        }
+        if at < m.prey.len() {
+            let owner = 1 - m.prey[at].side
+            let had = m.duel.silk
+            assert m.submit(1 - owner, DO_WRAP, at.to_u32(), 0, 0) == NOTHING_TO_DO
+            assert m.submit(owner, DO_WRAP, at.to_u32(), 0, 0) == OK
+            while m.duel.target[owner.to_u64()] != NO_PREY { m.tick() }
+            assert m.duel.phase == TURN
+            assert m.duel.silk[(1 - owner).to_u64()] == had[(1 - owner).to_u64()]
+            if m.prey[at].is_wrapped() {
+                assert m.duel.silk[owner.to_u64()] == had[owner.to_u64()] + CATCH_SILK[m.prey[at].kind.to_u64()]
+                paid += 1
+            }
+        }
+    }
+    assert paid >= 3
+}
+
+@tag("rules")
+test "wind alone sways fresh webs without breaking them" (seed: u64) {
+    let m = Match.new((seed * 17 + 5).to_u32())
+    assert m.submit(1, DO_END, 0, 0, 0) == OK
+    m.duel.wind = [100, 60]
+    m.no_strays()
+    let before = broken_count(m.threads)
+    let hub = m.duel.hub.to_u64()
+    let x = m.nodes[hub].x
+    let far = 0.0
+    assert m.submit(0, DO_END, 0, 0, 0) == OK
+    while m.duel.phase == RESOLVE {
+        m.tick()
+        far = std.f64.max(far, std.f64.abs(m.nodes[hub].x - x))
+    }
+    assert broken_count(m.threads) == before
+    assert far > 0.002 && far < 0.2
+}
+
+@tag("rules")
+test "strays that are wrapped get replaced during a long turn" {
+    let m = Match.new(6)
+    for i in 0..m.prey.len() { if m.prey[i].stray == 1 { m.prey[i] = Prey.empty() } }
+    for _ in 0..NEWCOMER_TICKS * 6 { m.tick() }
+    let here: u32 = 0
+    for i in 0..m.prey.len() { if m.prey[i].state != EMPTY && m.prey[i].stray == 1 && m.prey[i].kind != BUTTERFLY { here += 1 } }
+    assert m.duel.phase == TURN && here == m.duel.guest
+}
+
+/// Threads player 0 loses to one insect left alone in its web, or wrapped at once.
+fn wreck(seed: u32, kind: u32, wrap: bool) -> u32 {
+    let m = Match.new(seed)
+    m.no_strays()
+    let hub = m.duel.hub.to_u64()
+    let p = if kind == BUTTERFLY { butterfly(0.0, 0.0) } else { Prey.of(kind, 0.0, 0.0, 0.0, 0.0) }
+    p.side = NOBODY_THREW
+    p.stray = 1
+    p.clear = 0
+    p.x = m.nodes[hub].x + 1.3
+    p.y = m.nodes[hub].y
+    p.goal_x = m.nodes[hub].x + 0.2
+    p.goal_y = p.y
+    m.prey[23] = p
+    let before = broken_count(m.threads)
+    let had = m.duel.silk[0]
+    for _ in 0..1500 {
+        if wrap && m.prey[23].is_loose(0) && m.duel.target[0] == NO_PREY { assert m.submit(0, DO_WRAP, 23, 0, 0) == OK }
+        m.tick()
+    }
+    if wrap { assert m.duel.silk[0] == had + CATCH_SILK[kind.to_u64()] } else { assert m.duel.silk[0] == had }
+    assert is_finite_web(Web { nodes: m.nodes.clone(), threads: m.threads.clone() })
+    broken_count(m.threads) - before
+}
+
+@tag("rules")
+test "a butterfly wrecks far more than a moth, unless it is wrapped in time" {
+    let alone: u32 = 0
+    let moth: u32 = 0
+    let saved: u32 = 0
+    for seed in 1..5 {
+        alone += wreck(seed.to_u32(), BUTTERFLY, false)
+        moth += wreck(seed.to_u32(), MOTH, false)
+        saved += wreck(seed.to_u32(), BUTTERFLY, true)
+    }
+    assert alone > 2 * moth
+    assert saved * 2 < alone
+}
