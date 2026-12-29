@@ -1,0 +1,68 @@
+// Keeps the realistic view alive. A phone may take the graphics chip away at any time, to save memory or after a long pause.
+// The game waits, and the scene is built again from what was last asked of it.
+import { openScene } from "./scene.js";
+/** Which copy of the game this is. tools/site.py fills it in. */
+const BUILD = "54610889";
+
+// What the graphics did, so a failure can be reported. It stays on this device unless the player copies it, and it outlives a page that the phone shuts down.
+const LOG = "weaver-graphics"; let events = [], chip = "never started", size = "none", why = "";
+try { events = JSON.parse(sessionStorage.getItem(LOG)) ?? []; } catch { /* starts empty */ }
+export function note(what) { events.push(`${new Date().toISOString().slice(11, 19)} ${what}`); if (events.length > 24) events.splice(1, events.length - 24); try { sessionStorage.setItem(LOG, JSON.stringify(events)); } catch { /* kept in memory only */ } }
+/** Can this browser still give graphics to a brand new canvas? */
+function probe(kind) {
+  const c = document.createElement("canvas"); let said = ""; c.addEventListener("webglcontextcreationerror", e => { said = e.statusMessage; });
+  try { const gl = c.getContext(kind); if (!gl) return `no${said ? ` (${said})` : ""}`; const lost = gl.isContextLost(); gl.getExtension("WEBGL_lose_context")?.loseContext(); return lost ? "yes, but already lost" : "yes"; } catch (e) { return `error: ${e.message}`; }
+}
+/** Has anything gone wrong with the graphics since this tab was opened? */
+export const troubled = () => events.some(e => !/ (page opened|started|paused|shown|slow)/.test(e));
+export function report(problem = "none right now") {
+  return [`Orb-weaver graphics report`, `Problem: ${problem}`, `Browser said: ${why || "nothing"}`, `Game version: ${BUILD}`, `Page open for: ${Math.round(performance.now() / 1000)} s`,
+    `New canvas, WebGL2: ${probe("webgl2")}; WebGL1: ${probe("webgl")}`, `Graphics chip: ${chip}`, `Drawing size: ${(c => c ? `${c.width}x${c.height}` : "none")(document.getElementById("scene"))}, ${size}`, `Screen: ${innerWidth}x${innerHeight} at ${devicePixelRatio}x`,
+    `Device memory: ${navigator.deviceMemory ? `${navigator.deviceMemory} GB` : "not given"}`, `Home screen app: ${matchMedia("(display-mode: standalone)").matches || navigator.standalone === true ? "yes" : "no"}`, `Browser: ${navigator.userAgent}`, `What happened (UTC):`, ...events.map(e => `  ${e}`)].join("\n");
+}
+note("page opened"); document.addEventListener("visibilitychange", () => note(document.hidden ? "paused: page hidden" : "shown again"));
+
+const nap = ms => new Promise(r => setTimeout(r, ms));
+/** Pixels a phone draws at most. It also stores them in half the space (`lean`). Beyond this a small screen looks no sharper, but takes far more memory. */
+const PHONE_PIXELS = 1.1e6;
+
+/** A canvas whose graphics failed never works again, so each new try gets a fresh one. */
+function renew(id) { const old = document.getElementById(id), next = old.cloneNode(false); old.replaceWith(next); return next; }
+
+export async function openSteady(id, sizes, options, { waiting = () => {}, back = () => {}, gone = () => {} } = {}) {
+  const phone = matchMedia("(pointer: coarse)").matches, last = {}; let scene = null, lost = false, sharp = 1, round = 0;
+  const build = canvas => {
+    canvas.addEventListener("webglcontextcreationerror", e => { why = e.statusMessage || "no reason given"; });
+    const next = openScene(canvas, sizes, { ...options, lean: phone }), most = Math.min(devicePixelRatio || 1, 2);
+    Object.defineProperty(next.options, "density", { get: () => sharp * (phone ? Math.min(most, Math.sqrt(PHONE_PIXELS / Math.max(innerWidth * innerHeight, 1))) : most) });
+    for (const k of ["dress", "grow", "leaf"]) if (last[k]) next[k](...last[k]);
+    const gl = canvas.getContext("webgl2"), named = gl.getExtension("WEBGL_debug_renderer_info"); chip = String(gl.getParameter(named ? named.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    size = `sharpness ${sharp.toFixed(2)}`; note(`started, ${size}`); return next;
+  };
+  const listen = canvas => {
+    canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); if (!canvas.isConnected || lost) return; lost = true; why = e.statusMessage || why; note(`LOST while drawing ${canvas.width}x${canvas.height}, sharpness ${sharp.toFixed(2)}${e.statusMessage ? `: ${e.statusMessage}` : ""}`); sharp = Math.max(0.6, sharp * 0.8); waiting(); recover(canvas, ++round); });
+    canvas.addEventListener("webglcontextrestored", () => { if (!canvas.isConnected || !lost) return; try { scene = build(canvas); lost = false; round++; note("given back by the browser"); back(); } catch (e) { note(`given back, but failed: ${e.message}`); /* recover() keeps trying */ } });
+  };
+  const attempt = async (tries, mine) => {
+    for (let i = 0; i < tries; i++) {
+      if (mine !== round) return true;
+      while (document.hidden) await nap(300);
+      const canvas = i || lost ? renew(id) : document.getElementById(id);
+      try { scene = build(canvas); listen(canvas); return true; } catch (e) { note(`try ${i + 1} failed: ${e.message}${why ? ` (${why})` : ""}`); if (i === tries - 1) { if (!lost) throw e; return false; } waiting(); await nap(500 + 500 * i); }
+    }
+  };
+  // The browser usually gives the graphics back by itself. If it doesn't, ask again.
+  const recover = async (canvas, mine) => { await nap(2500); if (mine !== round || !lost) return; const ok = await attempt(6, mine); if (mine !== round) return; if (ok) { lost = false; note("recovered on a new canvas"); back(); } else gone(); };
+  await attempt(6, round); back();
+  // Watch the time between frames. If a phone can't keep up, draw fewer pixels. If that doesn't help, the pixels weren't to blame, so go back.
+  let gaps = [], before = 0, was = 1, settled = !phone;
+  const pace = gap => {
+    if (settled || lost || document.hidden || gap > 250) { gaps = []; return; }
+    gaps.push(gap); if (gaps.length < 100) return;
+    const typical = gaps.sort((a, b) => a - b)[60]; gaps = [];
+    if (before) { if (typical > before * 0.92) { sharp = was; settled = true; return; } before = 0; }
+    if (typical > 19.5 && sharp > 0.6) { was = sharp; before = typical; sharp = Math.max(0.6, sharp * 0.85); note(`slow frames, ${typical.toFixed(0)} ms: sharpness now ${sharp.toFixed(2)}`); }
+  };
+  const keep = k => (...a) => { last[k] = a; if (k === "grow") delete last.leaf; if (!lost) scene[k](...a); };
+  return { dress: keep("dress"), grow: keep("grow"), leaf: keep("leaf"), look: (...a) => { if (!lost) scene.look(...a); }, draw: a => { if (!lost) scene.draw(a); }, pace, lost: () => lost, sharpness: () => sharp, bench: (...a) => scene.bench(...a), get options() { return scene.options; } };
+}

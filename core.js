@@ -19,7 +19,7 @@ export async function loadCore({ webs = 1 } = {}) {
   let f64, u32;
   // WebAssembly memory can grow, which detaches old views.
   const fresh = () => {
-    if (f64?.buffer !== core.memory.buffer) {
+    if (!f64?.length) { // a detached view has no length, and asking for memory.buffer each time is slow
       f64 = new Float64Array(core.memory.buffer);
       u32 = new Uint32Array(core.memory.buffer);
     }

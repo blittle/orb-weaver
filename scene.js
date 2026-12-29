@@ -132,7 +132,7 @@ void main(){ vec3 c=texture(uTex,uv).rgb*4.; for(int i=0;i<4;i++){ vec2 d=vec2(i
 const FINISH = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform sampler2D uGlow; uniform float uBloom; uniform float uTime; uniform vec2 uPixels; uniform vec3 uTint; uniform vec4 uHaze; uniform float uChill; uniform float uDry;
 void main(){ vec2 c=uv-.5; float r=length(c*vec2(uPixels.x/uPixels.y,1.)); vec2 px=1./uPixels; vec3 col=texture(uTex,uv).rgb;
   // Only the far corners go soft, so both webs stay sharp.
-  float soft=smoothstep(1.0,1.2,r)*2.; vec3 blur=vec3(0); for(int i=0;i<8;i++){ float a=float(i)*.7854; blur+=texture(uTex,uv+vec2(cos(a),sin(a))*px*soft).rgb; } col=mix(col,blur/8.,smoothstep(1.0,1.12,r));
+  if(r>1.){ float soft=smoothstep(1.0,1.2,r)*2.; vec3 blur=vec3(0); for(int i=0;i<8;i++){ float a=float(i)*.7854; blur+=textureLod(uTex,uv+vec2(cos(a),sin(a))*px*soft,0.).rgb; } col=mix(col,blur/8.,smoothstep(1.0,1.12,r)); }
   // From inside the leaf the web is only a blur. uHaze: how much, then the place that stays sharp.
   if(uHaze.x>.001){ vec2 from=(uv-uHaze.yz)*vec2(uPixels.x/uPixels.y,1.); float far=smoothstep(.10,.30,length(from))*uHaze.x; vec3 fog=vec3(0); float spin=hash(gl_FragCoord.xy)*.5;
     for(int i=0;i<40;i++){ float f=(float(i)+.5)/40., a=float(i)*2.39996+spin; fog+=min(texture(uTex,uv+vec2(cos(a),sin(a))*sqrt(f)*vec2(uPixels.y/uPixels.x,1.)*.016*far).rgb,vec3(.55)); } col=mix(col,fog/40.,smoothstep(0.,.25,far))*(1.-.42*far); }
@@ -450,10 +450,11 @@ void main(){ vec3 ro=vec3(q,1.6); float t=0., closest=9.; vec2 hit=vec2(9.,0.);
   o=vec4(c*cover,cover); }`;
 
 /** Open the realistic view on a canvas. Throws if this browser or graphics chip cannot run it. */
-export function openScene(canvas, { maxNodes, maxThreads }, { nature = false } = {}) {
+export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, lean = false } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "high-performance" });
-  if (!gl) throw new Error("this browser does not support WebGL2");
-  if (!gl.getExtension("EXT_color_buffer_float") && !gl.getExtension("EXT_color_buffer_half_float")) throw new Error("this graphics chip cannot draw high-range color");
+  if (!gl || gl.isContextLost()) throw new Error("the graphics are not available");
+  const wide = gl.getExtension("EXT_color_buffer_float");
+  if (!wide && !gl.getExtension("EXT_color_buffer_half_float")) throw new Error("this graphics chip cannot draw high-range color");
   const options = { dew: true, glow: true, density: Math.min(devicePixelRatio || 1, 2) };
 
   const program = (vs, fs) => {
@@ -479,7 +480,7 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false } =
     return t;
   };
   const target = (w, h) => {
-    const t = texture(w, h, gl.RGBA16F, gl.LINEAR), f = gl.createFramebuffer();
+    const t = texture(w, h, lean && wide ? gl.R11F_G11F_B10F : gl.RGBA16F, gl.LINEAR), f = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("could not create a drawing surface");
     return { t, f, w, h };
@@ -494,7 +495,9 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false } =
     const vao = gl.createVertexArray(), buf = gl.createBuffer(), stride = sizes.reduce((a, b) => a + b) * 4;
     gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); let at = 0;
     sizes.forEach((n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, stride, at); gl.vertexAttribDivisor(i, 1); at += n * 4; });
-    return { vao, count: 0, set(list) { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.STATIC_DRAW); this.count = list.length * 4 / stride; } };
+    // Reuses its memory from frame to frame, and asks for more only when a list outgrows it.
+    let room = new Float32Array(0);
+    return { vao, count: 0, set(list) { gl.bindBuffer(gl.ARRAY_BUFFER, buf); if (list.length > room.length) { room = new Float32Array(Math.ceil(list.length * 1.5)); gl.bufferData(gl.ARRAY_BUFFER, room.byteLength, gl.DYNAMIC_DRAW); } room.set(list); gl.bufferSubData(gl.ARRAY_BUFFER, 0, room, 0, list.length); this.count = list.length * 4 / stride; } };
   };
   const twigs = instanced([4, 1]), silk = instanced([3]), dew = instanced([4, 1]), bugs = instanced([4, 4]), wood = instanced([4, 4]), leaves = instanced([4, 4]), nook = instanced([4, 4]), lip = instanced([4, 4]), brood = instanced([4, 4]), loose = instanced([4, 4]);
   /** Branches, their leaves, and the curled leaf she hides in, for the single-player day. */
@@ -524,7 +527,7 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false } =
     silk.set(lines); dew.set(drops); twigs.set(wood);
   }
 
-  let scene, back, glow = [], shone = [0, 0], place = 1; // 0 is an open gap, 1 a hedge, 2 deep bramble
+  let scene, back, stirred, glow = [], shone = [0, 0], place = 1; // 0 is an open gap, 1 a hedge, 2 deep bramble
   const sun = [0, 0];
   // Where the light sits in the frame: horizontal and vertical share of its height, from the middle.
   const LIGHT = [0, 0.43];
@@ -532,9 +535,9 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false } =
     const w = Math.max(2, Math.round(canvas.clientWidth * options.density)), h = Math.max(2, Math.round(canvas.clientHeight * options.density));
     sun[0] = LIGHT[0] * 2 * half; sun[1] = -LIGHT[1] * 2 * half;
     if (scene?.w === w && scene?.h === h) { if (Math.hypot(LIGHT[0] - shone[0], LIGHT[1] - shone[1]) > 0.012) paint(); return; }
-    if (scene) [scene, back, ...glow].forEach(drop);
+    if (scene) [scene, back, stirred, ...glow].forEach(drop);
     canvas.width = w; canvas.height = h;
-    scene = target(w, h); back = target(Math.ceil(w / 3), Math.ceil(h / 3)); glow = [];
+    scene = target(w, h); back = target(Math.ceil(w / 3), Math.ceil(h / 3)); stirred = target(back.w, back.h); glow = [];
     for (let k = 1, gw = w, gh = h; k <= 6; k++) { gw = Math.max(1, gw >> 1); gh = Math.max(1, gh >> 1); glow.push(target(gw, gh)); }
     paint();
   }
@@ -584,8 +587,11 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false } =
     if (sky) { LIGHT[0] = sky.light[0]; LIGHT[1] = sky.light[1]; } wet = sky?.wet ?? 1; snowy = snow; frosty = frost;
     resize(half); time %= 1000; wind = air?.speed ?? [0, 0]; drift = air?.drift ?? [0, 0]; dust = air?.dust ?? 1; const aspect = scene.w / scene.h; view = [1 / (half * aspect), 1 / half, -center[1], -center[0]];
     if (web) upload(web, level);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, scene.w, scene.h); gl.disable(gl.BLEND);
+    // The background is soft, so it's stirred at a third of the size and then enlarged.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, stirred.f); gl.viewport(0, 0, stirred.w, stirred.h); gl.disable(gl.BLEND);
     gl.useProgram(P.copy.p); bind(0, back.t, P.copy.u.uTex); gl.uniform2fv(P.copy.u.uShift, sway); gl.uniform2fv(P.copy.u.uWind, wind); gl.uniform1f(P.copy.u.uTime, time); gl.uniform1f(P.copy.u.uAspect, aspect); gl.uniform2fv(P.copy.u.uLight, LIGHT); full();
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, stirred.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, scene.f); gl.blitFramebuffer(0, 0, stirred.w, stirred.h, 0, 0, scene.w, scene.h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, scene.w, scene.h);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (air) { drifters(time, half, aspect); pollen(false, time, half, aspect); }
     if (nature) { many(P.branch, wood, time); many(P.leaf, leaves, time); many(P.leaf, nook, time); }

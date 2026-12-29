@@ -169,7 +169,10 @@ export function openSound() {
   try { const kept = localStorage.getItem("orbweaver-volume"); if (kept !== null && kept >= 0 && kept <= 1) level = Number(kept); } catch { /* use the default */ }
   const quiet = () => { for (const f of flying.values()) f.wings?.end(); flying.clear(); };
   const play = (name, ...args) => { if (s && level > 0 && ctx.state === "running") s[name](...args); };
-  document.addEventListener("visibilitychange", () => { if (ctx) document.hidden ? ctx.suspend() : ctx.resume(); });
+  const wake = () => { if (ctx && ctx.state !== "running" && !document.hidden) ctx.resume().catch(() => { /* the next tap tries again */ }); };
+  document.addEventListener("visibilitychange", () => { if (ctx) document.hidden ? ctx.suspend() : wake(); });
+  // A phone stops the sound for a call or a locked screen, and may only allow it back during a tap.
+  for (const k of ["pointerup", "touchend", "click", "keydown"]) addEventListener(k, wake, { capture: true, passive: true });
   return {
     play, quiet, panOf,
     /** Unlike a short sound, this waits for a sound system that is still waking up. */
@@ -178,9 +181,11 @@ export function openSound() {
     set level(v) { level = clamp(v, 0, 1); if (s) s.master.gain.setTargetAtTime(level, ctx.currentTime, 0.03); try { localStorage.setItem("orbweaver-volume", level); } catch { /* not kept */ } },
     /** Browsers allow sound only after a click or key press. */
     start() {
-      if (ctx) { ctx.resume(); return; }
+      if (ctx) { wake(); return; }
       if (!window.AudioContext) return;
-      ctx = new AudioContext(); const real = {}; s = makeSounds(ctx, real); loadRecordings(ctx, real); s.master.gain.value = level; s.woods(); nextBird = ctx.currentTime + 5;
+      // An iPhone's silent switch mutes web pages unless they say they are playing media.
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older phones */ }
+      ctx = new AudioContext(); const real = {}; s = makeSounds(ctx, real); loadRecordings(ctx, real); s.master.gain.value = level; s.woods(); wake(); nextBird = ctx.currentTime + 5;
     },
     /** Listen to one frame of a day in the web. `inside` is 1 when she only feels the web from her leaf. */
     attend(web, life, { live, birds, inside, spider, wide }) {
