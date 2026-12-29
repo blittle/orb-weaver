@@ -24,7 +24,7 @@ function skyAt(t) {
 async function main() {
   const web = await loadCore(), life = openLife(web), sound = openSound(), trouble = text => { $("trouble").hidden = !text; $("trouble").firstElementChild.textContent = text; $("details").textContent = ""; $("copy").textContent = "Copy error details"; for (const id of ["details", "copy", "retry"]) $(id).hidden = true; };
   const scene = await openSteady("scene", { maxNodes: web.maxNodes, maxThreads: web.maxThreads }, { nature: true }, {
-    waiting: () => { trouble("One moment. Your device paused the graphics."); }, back: () => trouble(""), gone: () => fail("Your device won't give the graphics back. Closing other tabs or apps may help.", `lost on day ${run.day}, and not given back`) });
+    waiting: () => trouble("One moment. Your device paused the graphics."), back: () => trouble(""), gone: blocked => fail(blocked ? "Your browser has turned off the graphics for now. Leave this open and the game will carry on if they come back, or close it and try again in a few minutes." : "Your device won't give the graphics back. Closing other tabs or apps may help.", `lost on day ${run.day}, and not given back`) });
   const canvas = $("view"), g = canvas.getContext("2d"), KINDS = [openSpider(3, 0.066), openSpider(1, 0.078), openSpider(4, 0.094)], stalker = openSpider(2, 0.074), suitor = openSpider(1, 0.046), calmer = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let spider = KINDS[1], s = life.state(), w = life.walker(), playing = false, fast = false, ticks = ticker(), now = 0, last = 0, toastUntil = 0, heard = 70, half = 1.9, home = [], perch = [0, 0], pointer = null, inside = 0, felt = [], beats = new Map(), pops = [], drift = [0, 0], wasBird = AWAY, birdSide = 1, was = {}, daylight = 0, shake = 0, stoppedAt = 0, roundAt = -9, poses = new Map(), tale = newTale(), hunter = 0, q = null, wasQ = {}, he = null, wasHe = {}, heShown = 0, shiveredAt = -9, stepAt = 0, stepTo = [0, 0], lurk = 0, bush = null, spring = null;
   const known = (() => { try { return JSON.parse(localStorage.getItem("weaver-known") ?? "{}"); } catch { return {}; } })();
@@ -341,7 +341,7 @@ async function main() {
       const toward = m.state === CHASING || stung ? Math.atan2(w.y - m.y, w.x - m.x) : Math.atan2(m.vy, m.vx); hunter += Math.atan2(Math.sin(toward - hunter), Math.cos(toward - hunter)) * Math.min(1, dt * 8);
       let mx = m.x + 0.012 * Math.sin(t * 9), my = m.y + 0.014 * Math.sin(t * 7.3);
       if (stung) { const f = Math.max(0, (now - stoppedAt) / 1000 - 0.7), away = m.x < 0 ? -1 : 1; mx += away * f * f * 1.6; my -= f * 0.7; if (f > 0) { hunter = away > 0 ? 0 : Math.PI; spider.jump(mx - 0.02 * away, my + 0.09); } }
-      if (Math.abs(mx) < 6) insects.push({ x: mx, y: my, angle: hunter, size: 0.092, kind: 5, held: 0, phase: 0.4, side: 2 });
+      if (Math.abs(mx) < 6) insects.push({ key: "dauber", x: mx, y: my, angle: hunter, size: 0.092, kind: 5, held: 0, phase: 0.4, side: 2 });
     }
     // The mantis comes in from the side, rocking as it walks, and faces her.
     if (playing && s.last === 2 && s.waned) {
@@ -350,7 +350,7 @@ async function main() {
       const angle = (leftward ? Math.PI : 0) + tilt, long = 0.118, since = took ? (now - stoppedAt) / 1000 : 0, fold = took ? smooth(0.35, 1.2, since) : 0;
       if (took) { const hold = mix(3.4, 2.1, fold) * long, up = mix(-0.15, -0.55, fold) * long, flip = leftward ? -1 : 1; spider.jump(c.x + Math.cos(angle) * hold - Math.sin(angle) * up * flip, c.y + Math.sin(angle) * hold + Math.cos(angle) * up * flip); }
       if (!took && far < 1.6 && t > scrapeAt) { scrapeAt = t + 2.62; sound.play("scrape", pan(c.x), clamp(1.4 - far, 0.15, 1)); if (far < 0.9) felt.push({ x: c.x, y: c.y, from: t, strong: 0.8 }); }
-      if (inside < 0.6 || took || Math.hypot(c.x - home[0], c.y - home[1]) < 0.9) insects.push({ x: c.x, y: c.y, angle, size: long, kind: leftward ? 7 : 6, held: 0, phase: lunge * (1 - fold), side: 2 });
+      if (inside < 0.6 || took || Math.hypot(c.x - home[0], c.y - home[1]) < 0.9) insects.push({ key: "mantis", x: c.x, y: c.y, angle, size: long, kind: leftward ? 7 : 6, held: 0, phase: lunge * (1 - fold), side: 2 });
     }
     if (playing) for (let i = 0; i < life.maxPrey; i++) {
       const p = life.prey(i); if (!p.out) { poses.delete(i); beats.delete(i); continue; } if (p.held && !p.wrap) tremble(p, t);
@@ -360,12 +360,12 @@ async function main() {
       if (p.wrap === 1) { const before = q.coat; q.coat = Math.min(1, q.coat + dt / 0.9); if (Math.floor(q.coat * 4) !== Math.floor(before * 4)) sound.play("wind", q.coat, pan(p.x)); } else q.coat += (goal - q.coat) * Math.min(1, dt * 8);
       // From inside the leaf nothing in the web can be made out.
       if (inside > 0.6 && p.held) continue; const quiet = p.wrap === 1, eaten = p.wrap ? 1 - 0.45 * p.busy / [70, 160, 340, 220, 280][p.kind] : 1;
-      insects.push({ x: p.x, y: p.y, angle: q.a, size: p.radius * SIZE[p.kind] * eaten, kind: p.kind, held: q.held + q.coat, phase: quiet ? -1 : i * 0.37, side: 2 });
+      insects.push({ key: i, x: p.x, y: p.y, angle: q.a, size: p.radius * SIZE[p.kind] * eaten, kind: p.kind, held: q.held + q.coat, phase: quiet ? -1 : i * 0.37, side: 2 });
     }
     // Egg sacs: balls of pale silk that hang beside her leaf from the night she lays them.
     const year = spring ? spring.at((now - spring.from) / 1000) : null, sacs = year ? year.sacs : sacsAt(clutches(), home, outside()), hang = stalks(sacs, home, outside()); if (year) insects.length = 0;
-    for (const c of sacs) insects.push({ x: c.x, y: c.y, angle: 0.9, size: c.size, kind: 2, held: 2, phase: -1, side: 2 });
-    if (s.load && !year) insects.push({ x: spider.x - Math.cos(spider.angle) * [0.11, 0.13, 0.20][s.size], y: spider.y - Math.sin(spider.angle) * [0.11, 0.13, 0.20][s.size], angle: spider.angle, size: [0.03, 0.055, 0.07, 0.09, 0.07][s.load - 1] * 1.1 * (0.6 + 0.4 * s.carried / FOOD[s.load - 1]), kind: s.load - 1, held: 2, phase: -1, side: 2 });
+    for (const [i, c] of sacs.entries()) insects.push({ key: `sac ${i}`, x: c.x, y: c.y, angle: 0.9, size: c.size, kind: 2, held: 2, phase: -1, side: 2 });
+    if (s.load && !year) insects.push({ key: "load", x: spider.x - Math.cos(spider.angle) * [0.11, 0.13, 0.20][s.size], y: spider.y - Math.sin(spider.angle) * [0.11, 0.13, 0.20][s.size], angle: spider.angle, size: [0.03, 0.055, 0.07, 0.09, 0.07][s.load - 1] * 1.1 * (0.6 + 0.4 * s.carried / FOOD[s.load - 1]), kind: s.load - 1, held: 2, phase: -1, side: 2 });
 
     // The bird. It crosses overhead, perches, looks, and strikes.
     let bird = null, shade = null; const size = 0.20, legs = 0.98 * size, sit = [perch[0], perch[1] - legs - 0.03], sideOut = [birdSide * (half * wide / high + 1), -half * 0.9], left = s.birdLeft / 120;

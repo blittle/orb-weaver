@@ -2,6 +2,7 @@
 // It only reads what it is given and never touches the simulation. Its randomness is its own.
 import { SPIRAL, FRAME } from "./core.js";
 import * as wild from "./wild.js";
+import { openStand } from "./stand.js";
 
 const COMMON = `#version 300 es
 precision highp float; precision highp sampler2D;
@@ -208,11 +209,11 @@ void main(){
   vec3 col=vec3(1.,.95,.80)*(.20+1.5*sun); o=vec4(col*(a+stalk*.6),(a+stalk)*.55); o=mix(o,vec4(vec3(.12,.075,.03)*(.4+1.6*sun),1.),seed*.85);
 }`;
 
-const BUG_V = COMMON + WORLD + `layout(location=0) in vec4 at; layout(location=1) in vec4 what;
+const BUG_V = COMMON + WORLD + `uniform float uBake; layout(location=0) in vec4 at; layout(location=1) in vec4 what;
 out vec2 q; flat out vec3 light; flat out float glow; flat out float one; flat out vec4 info; flat out float cocoon; out vec2 world;
 void main(){ float E=what.x<.5?4.4:what.x<1.5?3.9:what.x<2.5?2.9:what.x<3.5?3.4:what.x<5.5?3.3:4.3; q=(vec2(gl_VertexID%2,gl_VertexID/2)*2.-1.)*E; info=vec4(what.x,min(what.y,1.),what.zw); cocoon=max(what.y-1.,0.);
   float c=cos(at.z), s=sin(at.z); mat2 m=mat2(c,s,-s,c); world=at.xy+m*q*at.w; one=2./(uPixels.y*uView.y)/at.w;
-  vec2 to=uSun-at.xy; glow=exp(-length(to)*.45); light=normalize(vec3(transpose(m)*normalize(to)*.85,.42)); gl_Position=vec4(clip(world),0,1); }`;
+  vec2 to=uSun-at.xy; glow=exp(-length(to)*.45); light=normalize(vec3(transpose(m)*normalize(to)*.85,.42)); gl_Position=vec4(clip(world),0,1); if(uBake>0.){ gl_Position=vec4(q/E,0,1); one=2.*E/uBake; } }`;
 
 const BUG_F = SOLID + `in vec2 q; in vec2 world; flat in vec3 light; flat in float glow; flat in float one; flat in vec4 info; flat in float cocoon; out vec4 o; uniform float uTime;
 // info: kind, held (0 flying to 1 stuck), a random phase, owner. The cocoon value is how much is wrapped.
@@ -362,7 +363,7 @@ void main(){
   for(int i=0;i<44;i++){ hit=map(ro-vec3(0,0,t)); if(hit.x<closest) closest=hit.x; if(hit.x<.004||t>3.6) break; t+=hit.x*.82; }
   float cover=smoothstep(one*1.1,0.,closest);
   if(cover>0.){ vec3 p=ro-vec3(0,0,min(t,3.6)); vec2 e=vec2(max(.012,one*.4),0.); if(hit.x>.05) p.z=0.;
-    vec3 n=normalize(vec3(map(p+e.xyy).x-map(p-e.xyy).x,map(p+e.yxy).x-map(p-e.yxy).x,map(p+e.yyx).x-map(p-e.yyx).x)+1e-5);
+    vec3 n=vec3(1e-5); for(int i=0;i<4;i++){ vec3 k=vec3(((i+3)>>1)&1,(i>>1)&1,i&1)*2.-1.; n+=k*map(p+k*e.x*.7).x; } n=normalize(n);
     float id=map(p).y, gloss, fuzz; vec3 base=skin(id,p,n,gloss,fuzz);
     float ndl=max(dot(n,light),0.), wrap=max((dot(n,light)+.4)/1.4,0.), edge=1.-clamp(n.z,0.,1.);
     vec3 sun=vec3(1.45,1.02,.60)*(.62+.62*glow), sky=vec3(.30,.36,.34)*(.55+.45*n.z);
@@ -382,9 +383,9 @@ void main(){
   vec3 team=info.w<.5?vec3(.20,.62,1.3):info.w<1.5?vec3(1.3,.60,.14):vec3(.55,.62,.45); float halo=exp(-max(closest,0.)*2.6)*(1.-info.y)*.085;
   float gap=1.-col.a; col.rgb+=team*halo*gap; if(col.a+halo<.004) discard; o=col; }`;
 
-const SPIDER_V = COMMON + WORLD + `uniform vec4 uAt; out vec2 q; flat out vec3 light; flat out float glow; flat out float one;
+const SPIDER_V = COMMON + WORLD + `uniform float uBake; uniform vec4 uAt; out vec2 q; flat out vec3 light; flat out float glow; flat out float one;
 void main(){ q=(vec2(gl_VertexID%2,gl_VertexID/2)*2.-1.)*3.5; float c=cos(uAt.z), s=sin(uAt.z); mat2 m=mat2(c,s,-s,c); one=2./(uPixels.y*uView.y)/uAt.w;
-  vec2 to=uSun-uAt.xy; glow=exp(-length(to)*.45); light=normalize(vec3(transpose(m)*normalize(to)*.85,.42)); gl_Position=vec4(clip(uAt.xy+m*q*uAt.w),0,1); }`;
+  vec2 to=uSun-uAt.xy; glow=exp(-length(to)*.45); light=normalize(vec3(transpose(m)*normalize(to)*.85,.42)); gl_Position=vec4(clip(uAt.xy+m*q*uAt.w),0,1); if(uBake>0.){ gl_Position=vec4(q/3.5,0,1); one=7./uBake; } }`;
 const SPIDER_F = SOLID + `uniform float uFrost;
 // uTeam: 0 and 1 are cross orbweavers, 2 is Portia, 3 a spinybacked orbweaver, 4 a yellow garden spider.
 #define HUNTER (uTeam>1.5&&uTeam<2.5)
@@ -423,7 +424,7 @@ float reachof; vec2 map(vec3 p){ return near(body(p),legs(p,reachof)); }
 void main(){ vec3 ro=vec3(q,1.6); float t=0., closest=9.; vec2 hit=vec2(9.,0.);
   for(int i=0;i<40;i++){ hit=map(ro-vec3(0,0,t)); closest=min(closest,hit.x); if(hit.x<.004||t>2.4) break; t+=hit.x*.85; }
   float cover=smoothstep(max(one*1.1,.022),.0045,closest); if(cover<=0.) discard; vec3 p=ro-vec3(0,0,min(t,2.4)); if(hit.x>.05) p.z=0.;
-  vec2 e=vec2(max(.014,one*.4),0.); vec3 n=normalize(vec3(map(p+e.xyy).x-map(p-e.xyy).x,map(p+e.yxy).x-map(p-e.yxy).x,map(p+e.yyx).x-map(p-e.yyx).x)+1e-5);
+  vec2 e=vec2(max(.014,one*.4),0.); vec3 n=vec3(1e-5); for(int i=0;i<4;i++){ vec3 k=vec3(((i+3)>>1)&1,(i>>1)&1,i&1)*2.-1.; n+=k*map(p+k*e.x*.7).x; } n=normalize(n);
   float id=map(p).y; float along=reachof, own=min(uTeam,1.); vec3 dark=mix(vec3(.050,.055,.065),vec3(.085,.040,.016),own), mid=mix(vec3(.085,.115,.16),vec3(.33,.125,.030),own), pale=vec3(.62,.56,.42); vec3 base; float gloss=.35;
   if(id<1.5){ vec2 s=vec2(p.x+.78,abs(p.y)); float leaf=smoothstep(.06,-.05,s.y-(.42-.30*smoothstep(-.6,.8,-s.x)+.06*sin(s.x*17.)));
     base=mix(mid,dark,leaf*.75)*(.75+.5*noise(p.xy*14.)); float spots=9.;
@@ -449,6 +450,18 @@ void main(){ vec3 ro=vec3(q,1.6); float t=0., closest=9.; vec2 hit=vec2(9.,0.);
   if(uFrost>.01){ float ice=smoothstep(.75,.35,noise3(p*6.)+.9-1.4*uFrost); c=mix(c,vec3(.55,.64,.76)*(.30+.8*ndl+.25*noise(p.xy*38.)),ice*.65); }
   o=vec4(c*cover,cover); }`;
 
+// A stand-in: a small picture of a creature, placed on its spot and turned its way.
+const SPRITE_V = COMMON + WORLD + `uniform vec2 uAt; uniform vec4 uAxes; out vec2 uv; void main(){ uv=vec2(gl_VertexID%2,gl_VertexID/2); vec2 q=uv*2.-1.; gl_Position=vec4(clip(uAt+uAxes.xy*q.x+uAxes.zw*q.y),0,1); }`;
+const SPRITE_F = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; void main(){ o=texture(uTex,uv); if(o.a+o.r+o.g+o.b<.004) discard; }`;
+/** The program for a single kind of creature. The full ones hold every kind, which small graphics chips struggle to compile. */
+function sources(name) {
+  const [what, n] = name.split(" ");
+  if (what === "spider") return [SPIDER_V, SPIDER_F.replace("uniform float uTeam;", `const float uTeam=${n}.;`)];
+  if (what === "insect") return [BUG_V.replace("flat out vec4 info;", "flat out vec4 told;").replace("info=vec4(", "told=vec4("), BUG_F.replace("flat in vec4 info;", `flat in vec4 told;\n#define info vec4(${n}.,told.yzw)\n`)];
+  return [wild.BIRD_V(COMMON + WORLD), wild.BIRD_F(SOLID)];
+}
+const REACH = [4.4, 3.9, 2.9, 3.4, 3.3, 3.3, 4.3, 4.3];
+
 /** Open the realistic view on a canvas. Throws if this browser or graphics chip cannot run it. */
 export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, lean = false } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "high-performance" });
@@ -457,30 +470,30 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
   if (!wide && !gl.getExtension("EXT_color_buffer_half_float")) throw new Error("this graphics chip cannot draw high-range color");
   const options = { dew: true, glow: true, density: Math.min(devicePixelRatio || 1, 2) };
 
-  const program = (vs, fs) => {
-    const p = gl.createProgram();
-    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-      gl.attachShader(p, s);
-    }
+  /** Start compiling without waiting. `get` waits if it has to. */
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  const later = (vs, fs) => {
+    const p = gl.createProgram(), parts = [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].map(([type, src]) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s); return s; }); let done = null;
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    const u = {};
-    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
-    return { p, u };
+    return { ready: () => done || !parallel || gl.getProgramParameter(p, parallel.COMPLETION_STATUS_KHR), get() {
+      if (done) return done;
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(parts.map(s => gl.getShaderInfoLog(s)).join(" ") || gl.getProgramInfoLog(p) || "a drawing program failed");
+      const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+      return done = { p, u };
+    } };
   };
+  const program = (vs, fs) => later(vs, fs).get();
   const P = { back: program(FULL, BACKGROUND), copy: program(FULL, COPY), twig: program(TWIG_V, TWIG_F), silk: program(SILK_V, SILK_F), dew: program(DEW_V, DEW_F),
-    bug: program(BUG_V, BUG_F), pollen: program(POLLEN_V, POLLEN_F), drift: program(DRIFT_V, DRIFT_F), spider: program(SPIDER_V, SPIDER_F), down: program(FULL, DOWN), up: program(FULL, UP), finish: program(FULL, FINISH) };
-  if (nature) Object.assign(P, { branch: program(wild.BRANCH_V(COMMON + WORLD), wild.BRANCH_F(COMMON)), leaf: program(wild.LEAF_V(COMMON + WORLD), wild.LEAF_F(COMMON)), bird: program(wild.BIRD_V(COMMON + WORLD), wild.BIRD_F(SOLID)), shade: program(wild.SHADE_V(COMMON + WORLD), wild.SHADE_F(COMMON)), young: program(wild.YOUNG_V(COMMON + WORLD), wild.YOUNG_F(COMMON)), thread: program(wild.THREAD_V(COMMON + WORLD), wild.THREAD_F(COMMON)) });
+    pollen: program(POLLEN_V, POLLEN_F), drift: program(DRIFT_V, DRIFT_F), down: program(FULL, DOWN), up: program(FULL, UP), finish: program(FULL, FINISH) };
+  if (nature) Object.assign(P, { branch: program(wild.BRANCH_V(COMMON + WORLD), wild.BRANCH_F(COMMON)), leaf: program(wild.LEAF_V(COMMON + WORLD), wild.LEAF_F(COMMON)), shade: program(wild.SHADE_V(COMMON + WORLD), wild.SHADE_F(COMMON)), young: program(wild.YOUNG_V(COMMON + WORLD), wild.YOUNG_F(COMMON)), thread: program(wild.THREAD_V(COMMON + WORLD), wild.THREAD_F(COMMON)) });
 
   const texture = (w, h, format, filter) => {
     const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h);
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     return t;
   };
-  const target = (w, h) => {
-    const t = texture(w, h, lean && wide ? gl.R11F_G11F_B10F : gl.RGBA16F, gl.LINEAR), f = gl.createFramebuffer();
+  const target = (w, h, format = lean && wide ? gl.R11F_G11F_B10F : gl.RGBA16F) => {
+    const t = texture(w, h, format, gl.LINEAR), f = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("could not create a drawing surface");
     return { t, f, w, h };
@@ -489,6 +502,8 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
   const bind = (unit, t, loc) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(loc, unit); };
 
   const nodeTex = texture(maxNodes, 1, gl.RGBA32F, gl.NEAREST), threadTex = texture(maxThreads, 1, gl.RGBA32F, gl.NEAREST);
+  if (lean) P.sprite = program(SPRITE_V, SPRITE_F); else { P.bug = program(BUG_V, BUG_F); P.spider = program(SPIDER_V, SPIDER_F); if (nature) P.bird = program(...sources("bird")); }
+
   const nodeData = new Float32Array(maxNodes * 4), threadData = new Float32Array(maxThreads * 4);
   const empty = gl.createVertexArray();
   const instanced = sizes => {
@@ -564,6 +579,23 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
     if (q.u.uTime) gl.uniform1f(q.u.uTime, time); if (q.u.uWet) gl.uniform1f(q.u.uWet, wet);
     if (q.u.uSnow) gl.uniform1f(q.u.uSnow, snowy); if (q.u.uFrost) gl.uniform1f(q.u.uFrost, frosty); if (q.u.uWind) gl.uniform2fv(q.u.uWind, wind); if (q.u.uDrift) gl.uniform2fv(q.u.uDrift, drift);
   }
+  // On phones, creatures are painted into small pictures. See stand.js.
+  let shadeReady = false; const met = new Set(), stand = lean ? openStand(gl, { sprite: P.sprite, make: sources, later, use, target, bind, mark: name => { if (!met.has(name)) { met.add(name); options.mark?.(`first ${name}`); } }, step: name => options.step?.(name) }) : null;
+  const setSpider = s => q => { gl.uniform4f(q.u.uAt, s.x, s.y, s.angle, s.size); gl.uniform2fv(q.u["uFeet[0]"], s.feet); full(); };
+  const setBug = b => q => { bugs.set([b.x, b.y, b.angle, b.size, b.kind, b.held, b.phase, b.side]); gl.bindVertexArray(bugs.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1); };
+  const setBird = b => q => { gl.uniform4fv(q.u.uAt, b.at); gl.uniform4fv(q.u.uPose, b.pose); full(); };
+  if (stand) stand.prepare([...[1, 3, 4, 2].map(n => [`spider ${n}`, setSpider({ x: 0, y: 0, angle: 0, size: 0.08, feet: new Float32Array(16) })]), ...[0, 1, 2, 3, 4, 5, 6, 7].map(n => [`insect ${n}`, setBug({ x: 0, y: 0, angle: 0, size: 0.06, kind: n, held: 0.5, phase: 0.4, side: 2 })]), ["bird", setBird({ at: [0, 0, 0.2, 1], pose: [1, 0, 0, 1] })]]);
+  const turn = a => [[Math.cos(a), Math.sin(a)], [-Math.sin(a), Math.cos(a)]], feet = new WeakMap();
+  function cast(spiders, insects, bird) {
+    const list = spiders.map(s => {
+      // Repaint her while her legs move, and only now and then while she rests.
+      const old = feet.get(s) ?? feet.set(s, new Float32Array(16)).get(s); let moved = 0; for (let i = 0; i < 16; i++) { moved = Math.max(moved, Math.abs(old[i] - s.feet[i])); old[i] = s.feet[i]; }
+      const [along, down] = turn(s.angle); return { layer: 0, key: s, name: `spider ${s.team}`, size: 224, urge: moved > 0.004 ? 1 : 0.12, at: [s.x, s.y], along, down, reach: 3.5 * s.size, set: setSpider(s) }; });
+    insects.forEach((b, i) => { const [along, down] = turn(b.angle), big = b.kind > 5; list.push({ layer: 1, key: b.key ?? `insect ${i}`, name: `insect ${b.kind}`, size: big ? 320 : b.kind === 3 || b.kind === 5 ? 192 : 144, urge: b.phase < 0 && b.held >= 1 ? 0.06 : big ? 1 : b.held >= 1 ? 0.35 : 0.5, at: [b.x, b.y], along, down, reach: REACH[b.kind] * b.size, set: setBug(b) }); });
+    if (bird) { const [along, down] = turn(bird.pose[1]); list.push({ layer: 2, key: "bird", name: "bird", size: 320, urge: bird.pose[0] > 0.5 ? 2 : 0.3, at: [bird.at[0], bird.at[1]], along: along.map(v => v * bird.at[3]), down, reach: 3.6 * bird.at[2], set: setBird(bird) }); }
+    return list;
+  }
+
   function many(q, set, time) { if (!set.count) return; use(q, time); gl.bindVertexArray(set.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, set.count); }
 
   let wind = [0, 0], drift = [0, 0], wet = 1, dust = 1, snowy = 0, frosty = 0;
@@ -587,6 +619,7 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
     if (sky) { LIGHT[0] = sky.light[0]; LIGHT[1] = sky.light[1]; } wet = sky?.wet ?? 1; snowy = snow; frosty = frost;
     resize(half); time %= 1000; wind = air?.speed ?? [0, 0]; drift = air?.drift ?? [0, 0]; dust = air?.dust ?? 1; const aspect = scene.w / scene.h; view = [1 / (half * aspect), 1 / half, -center[1], -center[0]];
     if (web) upload(web, level);
+    const actors = stand ? cast(spiders, insects, bird) : []; if (stand) stand.update(actors, time); const act = layer => { for (const c of actors) if (c.layer === layer) stand.draw(c); };
     // The background is soft, so it's stirred at a third of the size and then enlarged.
     gl.bindFramebuffer(gl.FRAMEBUFFER, stirred.f); gl.viewport(0, 0, stirred.w, stirred.h); gl.disable(gl.BLEND);
     gl.useProgram(P.copy.p); bind(0, back.t, P.copy.u.uTex); gl.uniform2fv(P.copy.u.uShift, sway); gl.uniform2fv(P.copy.u.uWind, wind); gl.uniform1f(P.copy.u.uTime, time); gl.uniform1f(P.copy.u.uAspect, aspect); gl.uniform2fv(P.copy.u.uLight, LIGHT); full();
@@ -597,13 +630,14 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
     if (nature) { many(P.branch, wood, time); many(P.leaf, leaves, time); many(P.leaf, nook, time); }
     if (web) { many(P.twig, twigs, time); many(P.silk, silk, time); if (options.dew && wet > 0.01) many(P.dew, dew, time); }
     if (nature && trim.length) { loose.set(trim.flat()); many(P.thread, loose, time); }
-    for (const s of spiders) {
+    if (stand) { act(0); act(1); } else for (const s of spiders) {
       use(P.spider, time); gl.uniform4f(P.spider.u.uAt, s.x, s.y, s.angle, s.size); gl.uniform1f(P.spider.u.uTeam, s.team);
       gl.uniform2fv(P.spider.u["uFeet[0]"], s.feet); full();
     }
-    bugs.set(insects.flatMap(b => [b.x, b.y, b.angle, b.size, b.kind, b.held, b.phase, b.side])); many(P.bug, bugs, time);
+    if (!stand) bugs.set(insects.flatMap(b => [b.x, b.y, b.angle, b.size, b.kind, b.held, b.phase, b.side])); if (!stand) many(P.bug, bugs, time);
     if (nature) { many(P.leaf, lip, time); loose.set(threads.flat()); many(P.thread, loose, time); brood.set(young.flat()); many(P.young, brood, time); }
-    if (bird) { use(P.bird, time); gl.uniform4fv(P.bird.u.uAt, bird.at); gl.uniform4fv(P.bird.u.uPose, bird.pose); full(); }
+    if (stand) act(2); else if (bird) { use(P.bird, time); gl.uniform4fv(P.bird.u.uAt, bird.at); gl.uniform4fv(P.bird.u.uPose, bird.pose); full(); }
+    if (stand && !shadeReady) { shadeReady = true; shade ??= { at: [99, 99, 0.01, 0], deep: 0 }; } // its first use can hold up a phone too
     if (shade) { use(P.shade, time); gl.uniform4fv(P.shade.u.uAt, shade.at); gl.uniform1f(P.shade.u.uDeep, shade.deep); full(); }
     if (air) pollen(true, time, half, aspect);
     gl.disable(gl.BLEND);
@@ -632,6 +666,8 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
     /** Slight parallax: x and y from -1 to 1. */
     look(x, y) { sway = [x * -0.01, y * 0.01]; },
     lost: () => gl.isContextLost(),
+    /** Whether every creature's program is ready to use. */
+    prepared: () => !stand || stand.ready,
     /** Time whole frames, including waiting for the graphics chip to finish. */
     bench(args, frames = 60) {
       const pixel = new Uint8Array(4), times = [];

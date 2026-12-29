@@ -36,7 +36,7 @@ copy("life.html", "index.html",
 copy("index.html", "duel.html", ("<title>", ICON + "<title>"),
      (' · <a href="insects.html">Bugs up close</a> · <a href="sandbox.html">Sandbox</a> · <a href="spider.html">Watch the spider</a>', ' · <a href="./">A day in the web</a>'))
 copy("life.js", None, ('new URLSearchParams(location.search).get("last")', "null"))
-for name in ["core.js", "scene.js", "wild.js", "steady.js", "sound.js", "music.js", "spring.js", "endings.js"]:
+for name in ["core.js", "scene.js", "wild.js", "stand.js", "steady.js", "sound.js", "music.js", "spring.js", "endings.js"]:
     copy(name)
 shutil.copy(web / "web.wasm", out)
 for folder in ["wings", "birds"]:
