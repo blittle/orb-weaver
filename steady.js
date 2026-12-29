@@ -2,7 +2,7 @@
 // The game waits, and the scene is built again from what was last asked of it.
 import { openScene } from "./scene.js";
 /** Which copy of the game this is. tools/site.py fills it in. */
-const BUILD = "6f708f10";
+const BUILD = "22be0de8";
 
 // What the graphics did, so a failure can be reported. It stays on this device unless the player copies it, and it outlives a page that the phone shuts down.
 const LOG = "weaver-graphics"; let events = [], chip = "never started", size = "none", why = "", doing = "nothing yet";

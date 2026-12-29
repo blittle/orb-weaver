@@ -87,7 +87,7 @@ async function main() {
   const trial = ["freeze", "drought", "mantis"].indexOf(null), ending = () => trial >= 0 ? trial : turn;
   const days = n => `${n} day${n === 1 ? "" : "s"}`;
   /** The opening is three short steps: the title, her home, her kind. Later days need only one. */
-  const STEPS = { open: ["A Day in the Web", "Begin"], home: ["Choose her home", "Next"], kind: ["Choose your spider", "Begin before dawn"], day: ["", "Begin before dawn"] };
+  const STEPS = { open: ["A Day in the Web", "Begin"], home: ["Choose her home", "Next"], kind: ["Choose your spider", "Begin"], day: ["", "Begin"] };
   let step = "open"; function go(to, moved = false) {
     step = to; $("start").dataset.step = to; $("title").textContent = to === "day" ? `Day ${run.day}` : STEPS[to][0]; $("play").textContent = STEPS[to][1]; $("intro").hidden = to === "kind"; $("news").hidden = to !== "day";
     if (moved) { $("note").textContent = ""; $("intro").textContent = to === "home" ? "She keeps it all her life." : OPENING; $("start").scrollTop = 0; $("title").focus({ preventScroll: true }); }
@@ -295,7 +295,7 @@ async function main() {
   let nearSilk = []; const grip = (x, y) => {
     let bx = x, by = y, near = 0.0042; for (const i of nearSilk) { const a = silk.a(i), b = silk.b(i), ax = silk.x(a), ay = silk.y(a), ex = silk.x(b) - ax, ey = silk.y(b) - ay, v = clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey || 1), 0, 1), px = ax + ex * v, py = ay + ey * v, d = (px - x) ** 2 + (py - y) ** 2; if (d < near) { near = d; bx = px; by = py; } } return [bx, by]; };
 
-  const phone = matchMedia("(pointer: coarse)").matches;
+  const phone = matchMedia("(pointer: coarse)").matches, AIRY = [0.34, 0.2, 0.08], SOFT = [0.6, 0.45, 0.35], HUSH = [0.7, 0.5, 0.32]; // open gap, hedge edge, deep bramble
   function frame(time) {
     if (scene.lost()) { if (spring) spring.from += time - last; last = time; ticks(time); requestAnimationFrame(frame); return; } // wait for the graphics, with the day stopped
     if (playing && last) scene.pace(time - last);
@@ -314,9 +314,10 @@ async function main() {
     if (icy > 0) { sky.tint = sky.tint.map((v, i) => mix(v, [0.78, 0.90, 1.12][i], 0.8 * icy)); sky.wet *= 1 - icy; if (t > iceAt && s.phase !== NIGHT) { iceAt = t + (0.9 - 0.65 * icy) * (0.4 + Math.random()); sound.play("ice", (Math.random() - 0.5) * 1.4, icy * (1 - 0.4 * inside)); } }
     if (dry > 0) { sky.tint = sky.tint.map((v, i) => v * mix(1, [1.08, 1.00, 0.88][i], dry)); sky.wet = 0; if (t > dryAt) { dryAt = t + 0.25; scene.leaf(bush.leaves.map((l, i) => [l[0], l[1], l[2] + 0.35 * dry * Math.sin(i * 2.4), l[3] * (1 - 0.22 * dry), clamp(l[4] + 0.95 * dry, 0, 1), ...l.slice(5)])); } }
     const threat = s.bird === WARNING ? 1 : 0; shake = Math.max(0, shake - dt * 2);
-    const breeze = [playing ? s.airX * (s.gust || 1) : 0.25 + 0.1 * Math.sin(t * 1.3), playing ? s.airY : 0], blow = [breeze[0] * 1.1 + 0.05, breeze[1] * 0.6 + 0.02]; if (!calmer) { drift[0] += blow[0] * dt; drift[1] += blow[1] * dt; }
+    // The air moves most in the open gap and hardly at all in the bramble. This is only for the eye and ear: the insects and silk feel the core's own wind.
+    const breeze = [playing ? s.airX * (s.gust || 1) : AIRY[s.place] * (0.8 + 0.3 * Math.sin(t * 1.3)), playing ? s.airY : 0], soft = SOFT[s.place], blow = [(breeze[0] * 1.1 + 0.05) * soft, (breeze[1] * 0.6 + 0.02) * soft]; if (!calmer) { drift[0] += blow[0] * dt; drift[1] += blow[1] * dt; }
     const resting = !playing && !spring && !$("start").hidden; // the start screen has the breeze and birdsong too
-    sound.play("breeze", Math.min(1, Math.abs(resting ? breeze[0] : s.airX * (s.gust || 1)))); sound.attend(web, life, { live: active(), birds: resting || (spring ? now - spring.from > 8500 : s.bird === AWAY && s.phase !== NIGHT && !s.waned && daylight > 0.08 && daylight < 0.93 && life.dauber().state === QUIET), inside: resting ? 0 : inside, spider: w, wide: half * wide / high });
+    sound.play("breeze", Math.min(1, Math.abs(resting ? breeze[0] : s.airX * (s.gust || 1))), HUSH[s.place]); sound.attend(web, life, { live: active(), birds: resting || (spring ? now - spring.from > 8500 : s.bird === AWAY && s.phase !== NIGHT && !s.waned && daylight > 0.08 && daylight < 0.93 && life.dauber().state === QUIET), inside: resting ? 0 : inside, spider: w, wide: half * wide / high });
 
     // Her line, or the strand she is laying.
     line = null; if (playing && s.phase === BUILDING && w.line > 0.5 && s.cursor < T()) line = [web.x(web.a(s.cursor)), web.y(web.a(s.cursor)), w.x, w.y]; else if (w.hanging) line = [web.x(w.tie), web.y(w.tie), w.x, w.y];
