@@ -157,19 +157,21 @@ async function main() {
   const stalking = () => active() && (q.state === STALKING || q.state === CROUCHING), seen = () => inside < 0.5 || Math.hypot(q.x - home[0], q.y - home[1]) < 0.5;
   /** The male is on the web. She can bite him only once he is close. */
   const wooing = () => active() && he.state !== ABSENT, heSeen = () => inside < 0.5, heNear = () => Math.hypot(he.x - w.x, he.y - w.y) < 0.25 && !w.hanging, canLay = () => (s.phase === DUSK || s.waned > 0) && s.mated && hidden() && !s.load;
-  let touch = false, lastClick = { at: -1e9, type: "", slot: NONE }, wantTip = "";
+  let joltAt = -1e9, joltSpot = [0, 0], touch = false, lastClick = { at: -1e9, type: "", slot: NONE }, wantTip = "";
   /** What the pointer is over: an insect, her, her leaf, the center, torn silk, or the web. */
   function under(p) {
     const slack = touch ? 1.35 : 1, leafy = apart(p, [home[0], home[1]]) < 0.2 * slack;
     if (s.phase === BUILDING) return { type: leafy && spiralBegun() ? "leaf" : "build" };
-    const bug = preyNear(p), her = apart(p, [w.x, w.y]);
+    const bug = preyNear(p), her = apart(p, [w.x, w.y]), foe = stalking() && seen() ? apart(p, [q.x, q.y]) : 9;
+    // While she is being tapped at, a near miss still counts.
+    if (foe < Math.min(now - joltAt < 900 ? 0.3 : 0.17 * slack, her, bug ? apart(p, [bug.x, bug.y]) : 9)) return { type: "portia" };
     if (bug && (s.slot === bug.slot ? 0.6 : 1) * apart(p, [bug.x, bug.y]) <= her + 0.02) return { type: "bug", slot: bug.slot };
     if (wooing() && apart(p, [he.x, he.y]) < Math.min(0.13 * slack, her)) return { type: heSeen() ? "male" : "shiver" };
     if (leafy && !s.load) return { type: "leaf" };
     if (her < Math.max(0.11, 17 / scale()) * slack) return { type: "her" };
     if (leafy) return { type: "leaf" };
     if (apart(p, [web.x(web.hub), web.y(web.hub)]) < 0.1 * slack) return { type: "hub" };
-    if (stalking() && apart(p, [q.x, q.y]) < 0.17 * slack) return { type: seen() ? "portia" : "lure" };
+    if (stalking() && !seen() && apart(p, [q.x, q.y]) < 0.17 * slack) return { type: "lure" };
     const torn = tornNear(p); return torn ? { type: "torn", torn } : { type: "web" };
   }
   const nearHub = p => apart(p, [web.x(web.hub), web.y(web.hub)]) < 0.13, canEatWeb = p => s.phase === DUSK && s.doing !== DO.EAT_WEB && nearHub(p) && sticky();
@@ -184,11 +186,16 @@ async function main() {
   const tell = (what, slot, quietly) => obey(life.order(what, slot), quietly);
 
   function climbOrDrop() { if (w.stay) return tell(DO.CLIMB); if (tell(DO.DROP, 0, true)) { sound.play("drop", pan(w.x)); did("drop"); } }
-  function shakeOff() { if (s.shaking) return tell(DO.STILL, 0, true); if (tell(DO.SHAKE, 0, true)) did("shook"); else say(w.hanging ? "She can't shake the web from her line." : "She can only shake the web from out on it."); }
+  function shakeOff() { if (s.shaking) return tell(DO.STILL, 0, true); if (!tell(DO.SHAKE, 0, true)) say(w.hanging ? "She can't shake the web from her line." : "She can only shake the web from out on it."); }
+  /** One tap on Portia is one jolt of the web. She wins her nerve back between them. */
+  function joltHer(p) { if (tell(DO.JOLT, 0, true)) { if ((known["n-shook"] ?? 0) < 3 && now - joltAt > 3000) say(touch ? "Keep tapping!" : "Keep clicking!", 3000); joltAt = now; joltSpot = p; } else say(w.hanging ? "She can't shake the web from her line." : "She can only shake the web from out on it."); }
   canvas.onpointerdown = e => {
     if (spring && !spring.done && !e.button && now - spring.from > 600) return endSpring(true);
     if (e.button || !playing || s.phase === NIGHT) return; e.preventDefault(); touch = e.pointerType === "touch"; const p = pointer = point(e), on = under(p), again = on.type === lastClick.type && (on.slot ?? NONE) === lastClick.slot && now - lastClick.at < 300;
     lastClick = { at: now, type: on.type, slot: on.slot ?? NONE };
+    if (on.type === "portia") return joltHer(p);
+    // The last taps of a flurry must not send her after Portia.
+    if (!stalking() && now - joltAt < 1200 && (apart(p, joltSpot) < 0.4 || apart(p, [q.x, q.y]) < 0.35)) return;
     if (again && on.type !== "web" && on.type !== "torn") return; // a double click counts once
     if (on.type === "build") { fast = !fast; did("faster"); }
     else if (on.type === "bug") {
@@ -208,7 +215,6 @@ async function main() {
     else if ((on.type === "hub" || on.type === "her") && canEatWeb(p)) { if (tell(DO.EAT_WEB)) { did("web"); say("Taking the web down."); } }
     else if (on.type === "hub") { if (s.doing !== DO.EAT_WEB && tell(DO.HUB)) did("hub"); }
     else if (on.type === "her") { if (s.doing === DO.EAT_WEB) return; if (w.stay) { if (tell(DO.CLIMB)) did("climb"); } else if (s.load) { if (s.doing !== DO.EAT && tell(DO.EAT)) did("eatload"); } else climbOrDrop(); }
-    else if (on.type === "portia") shakeOff();
     else if (on.type === "male") { if (heNear()) tell(DO.BITE_HIM, 0, true); else shakeOff(); }
     else { obey(life.go(...p)); if (on.type === "lure") did("send"); }
   };
@@ -234,7 +240,7 @@ async function main() {
       else ok = wasp ? show("Wasp: slow to wrap", [["", "click to wrap it"]], true) : show(title, [["catch", blind ? "click to catch it" : subdue(b.kind) === DO.WRAP ? "click to wrap it" : "click to bite and wrap it"]]);
     } else if (on) {
       const p = pointer; if (on.type === "leaf") ok = s.phase === BUILDING ? show("", [["", "click to stop building here"]]) : s.doing === DO.LAY ? show("", [["", "click to stop laying"]]) : hidden() && canLay() && !s.eggs ? show("", [["", "click to lay eggs"]]) : s.phase === DUSK && hidden() ? s.last < 0 && show("", [["", "click to sleep"]]) : parcel() ? show("", [["carryhome", "click to carry it home"]]) : !hidden() && show("", [["hide", "click to hide"]]);
-      else if (on.type === "shiver") ok = show("Something shivering", [["send", "click to send her"]]); else if (on.type === "male") ok = heNear() ? show("A male", [["", s.mated ? "click to eat him" : "keep still to mate, or click to eat him"]]) : show("A male", [["", s.mated ? "click to shake him off" : "wait still at the center to let him come, or click to shake him off"]]); else if (on.type === "lure") ok = show(FEELS[q.guise], [["send", "click to send her"]]); else if (on.type === "portia") ok = show("Portia", [["", s.shaking ? "click to stop shaking" : "click to shake it off"]], true);
+      else if (on.type === "shiver") ok = show("Something shivering", [["send", "click to send her"]]); else if (on.type === "male") ok = heNear() ? show("A male", [["", s.mated ? "click to eat him" : "keep still to mate, or click to eat him"]]) : show("A male", [["", s.mated ? "click to shake him off" : "wait still at the center to let him come, or click to shake him off"]]); else if (on.type === "lure") ok = show(FEELS[q.guise], [["send", "click to send her"]]); else if (on.type === "portia") ok = show("Portia", [["", "keep clicking to shake it off"]], true);
       else if (canEatWeb(p)) ok = show("", [["", "click to eat the web"]]); else if (on.type === "hub") ok = show("", [["hub", "click to wait here"]]);
       else if (on.type === "her") ok = w.stay ? show("", [["climb", "click to climb back"]]) : s.load ? show("", [["eatload", "click to eat now"]]) : !hidden() && show("", [["drop", "click to drop"]]);
       else if (on.type === "torn") ok = show("", [["mend", "click to mend"]]); else if (on.type === "build") ok = show("", [["faster", fast ? "click to slow down" : "click to build faster"]]);
@@ -261,7 +267,7 @@ async function main() {
     }
     if (q.state !== wasQ.state) {
       if (q.state === CROUCHING) sound.play("crouch", pan(q.x));
-      if (q.state === RETREATING && s.bird === AWAY) { if (q.nerve <= 0) say("Shaken off. Portia lets go."); else if (wasQ.state === CROUCHING) { say("Portia missed her."); sound.play("drop", pan(q.x)); } else if (seen()) say("Portia gives up."); }
+      if (q.state === RETREATING && s.bird === AWAY) { if (q.nerve <= 0) { did("shook"); say("Shaken off. Portia lets go."); } else if (wasQ.state === CROUCHING) { say("Portia missed her."); sound.play("drop", pan(q.x)); } else if (seen()) say("Portia gives up."); }
     }
     if (stalking() && q.plucks !== wasQ.plucks) { felt.push({ x: q.x, y: q.y, from: now / 1000, strong: q.guise === GNAT ? 0.35 : 1.15 }); if (inside > 0.5) sound.play("feel", q.guise, pan(q.x)); else sound.play("lay", pan(q.x)); }
     wasQ = { ...q };
@@ -331,6 +337,8 @@ async function main() {
     lurk = clamp(lurk + (about ? dt * 1.6 : -dt * 3), 0, 1); if (q.state === GONE && lurk < 0.02) lurk = 0;
     if (t > stepAt || q.state === RETREATING) { stepAt = t + 0.28; if (q.state !== GONE) stepTo = [q.x, q.y]; }
     if (pounced) stepTo = [w.x, w.y - 0.05]; const looks = Math.atan2(w.y - stalker.y, w.x - stalker.x); stalker.walk(...stepTo, dt, pounced ? 4 : q.hanging ? 3 : 0.9, q.state === RETREATING ? null : looks, grip); stalker.size = 0.074 * (0.3 + 0.7 * lurk) * (q.state === CROUCHING ? 0.92 + 0.03 * Math.sin(t * 40) : 1);
+    // Each jolt makes Portia flinch, more as its nerve goes.
+    { const since = (now - joltAt) / 1000; if (stalking() && since < 0.3 && !calmer) { const loose = 1 - clamp(q.nerve / (q.brave || 1), 0, 1), f = (1 - since / 0.3) * (0.012 + 0.03 * loose); stalker.x += Math.sin(since * 70) * f; stalker.y += Math.cos(since * 52) * f * 0.7; } }
 
     // The male: small, slim, and shivering.
     const heIn = playing && he.state !== ABSENT; if (heIn && heShown === 0) suitor.jump(he.x, he.y); heShown = clamp(heShown + (heIn && inside < 0.6 ? dt * 2 : -dt * 4), heIn ? 0.01 : 0, 1);
@@ -435,7 +443,7 @@ async function main() {
     if (active()) {
       let stuck = null; for (let i = 0; i < life.maxPrey; i++) { const p = life.prey(i); if (p.held && !p.wrap) stuck = p; }
       if (stuck && now > toastUntil) teach("stuck", hidden() ? "You feel the web shake. Click where it trembles to go and see." : "Something is stuck. Click it and she'll catch it.");
-      if (!stuck && now > toastUntil && s.clock > 900 && !hidden()) teach("wait", "From the center she reaches prey fastest, but birds find her sooner there. Resting in the leaf also uses half the energy.");
+      if (!stuck && !stalking() && now > toastUntil && s.clock > 900 && !hidden()) teach("wait", "From the center she reaches prey fastest, but birds find her sooner there. Resting in the leaf also uses half the energy.");
     }
     if (s.phase === NIGHT && playing && !spring && now - stoppedAt > (closed() ? 4200 : 1500) && $("over").hidden) {
       const lived = lasted(), count = lived ? run.day : run.day - 1, record = count > best; if (record) { best = count; try { if (trial < 0) localStorage.setItem("weaver-best", best); } catch { /* not kept */ } }
@@ -448,7 +456,7 @@ async function main() {
       $("sums").replaceChildren(...rows.flatMap(([k, v]) => { const a = document.createElement("dt"), b = document.createElement("dd"); a.textContent = k; b.textContent = v; const pair = document.createElement("div"); pair.append(a, b); return [pair]; })); $("again").focus({ preventScroll: true });
     }
   }
-  window.demo = { web, life, scene, busy: () => playing, state: () => s, set fast(v) { fast = v; } };
+  window.demo = { web, life, scene, busy: () => playing, state: () => s, at: (x, y) => [X(x), Y(y)], set fast(v) { fast = v; } };
   if (trial >= 0) run = { day: LAST_DAY, energy: 80, mated: true, eggs: 240, sacs: [240], seed: 1 };
   const returned = trial < 0 && recall(); greet(); fresh(); if (returned) logged(`page was SHUT DOWN during day ${run.day}`); $("report").hidden = !troubled(); if (returned) $("note").textContent = `The page was shut down, so she's back at the start of day ${run.day}.`;
   // Browsers allow sound only after the first tap, click, or key, so the breeze and birds begin then.

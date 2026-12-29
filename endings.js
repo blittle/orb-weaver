@@ -97,7 +97,7 @@ export function explain(fate, tale, s, meals) {
   const p = tale.portia ?? {}, what = [`Portia came onto the web ${secs((at - (p.from ?? at)) / 120)} before the end, plucking it like ${p.guise === 0 ? "a gnat" : "a beetle"}.`];
   what.push(p.hidden ? "She was in her leaf, which doesn't keep Portia out." : p.walked > 0.5 ? "She moved about while it was there, and her own footsteps hid its approach." : "She stayed where she was, and it crept up to her.");
   what.push(p.shook > 0.3 ? `She shook the web for ${secs(p.shook)}, but not for long enough.` : "It crouched for a moment, then pounced.");
-  return { head: "Caught by Portia.", what: what.join(" "), better: "Listen for a beat that is too even and slowly changes place. Click Portia to shake her off, which takes 2 or 3 seconds, or drop when it crouches.",
+  return { head: "Caught by Portia.", what: what.join(" "), better: "Listen for a beat that is too even and slowly changes place. Keep clicking or tapping Portia until it lets go, because it steadies itself when you stop. Once it crouches, drop.",
     real: "Portia is a real jumping spider that eats other spiders. It plucks their webs like a trapped insect, repeats whatever works, and lunges when the owner comes to look. It creeps closer while wind or something else shakes the web.",
     survive: "How orb weavers defend themselves against Portia seems to be little studied. The trick is risky for Portia too, because a big spider may attack it.", links: ["portia", "smoke"] };
 }
