@@ -86,11 +86,19 @@ async function main() {
   // For testing only: ?last=freeze, drought, or mantis skips to the last afternoon. Nothing it does is saved.
   const trial = ["freeze", "drought", "mantis"].indexOf(null), ending = () => trial >= 0 ? trial : turn;
   const days = n => `${n} day${n === 1 ? "" : "s"}`;
+  /** The opening is three short steps: the title, her home, her kind. Later days need only one. */
+  const STEPS = { open: ["A Day in the Web", "Begin"], home: ["Choose her home", "Next"], kind: ["Choose your spider", "Begin before dawn"], day: ["", "Begin before dawn"] };
+  let step = "open"; function go(to, moved = false) {
+    step = to; $("start").dataset.step = to; $("title").textContent = to === "day" ? `Day ${run.day}` : STEPS[to][0]; $("play").textContent = STEPS[to][1]; $("intro").hidden = to === "kind"; $("news").hidden = to !== "day";
+    if (moved) { $("note").textContent = ""; $("intro").textContent = to === "home" ? "She keeps it all her life." : OPENING; $("start").scrollTop = 0; $("title").focus({ preventScroll: true }); }
+  }
+  const OPENING = "You are an orb weaver. Spin, hunt, hide, and leave as many eggs as you can.";
+  $("back").onclick = () => go(step === "kind" ? "home" : "open", true);
+  addEventListener("keydown", e => { if (e.key === "Escape" && !playing && !$("start").hidden && (step === "home" || step === "kind")) go(step === "kind" ? "home" : "open", true); });
   function greet() {
-    $("settle").hidden = run.day > 1;
-    $("title").textContent = run.day === 1 ? "A Day in the Web" : `Day ${run.day}`;
-    $("intro").textContent = run.day === 1 ? "You are an orb weaver. Build before dawn, hunt through the day, and hide from what hunts you. Few live past the autumn. Leave as many eggs as you can." : `She wakes with ${Math.round(run.energy)} energy, and spins a new web in the same place.${run.eggs ? ` She has left ${run.eggs} eggs so far.` : run.mated ? " She has mated, so she can lay eggs in her leaf at dusk." : ""}`;
-    $("news").textContent = NEWS[run.day - 1] + (run.day === LAST_DAY && run.mated ? " Don't save her energy for tomorrow. Lay every egg you can before dark." : ""); $("best").textContent = best ? `Your best is ${bestEggs ? `${bestEggs} eggs, and ` : ""}${days(best)}.` : "";
+    go(run.day === 1 ? "open" : "day");
+    $("intro").textContent = run.day === 1 ? OPENING : `She wakes with ${Math.round(run.energy)} energy, and spins a new web in the same place.${run.eggs ? ` She has left ${run.eggs} eggs so far.` : run.mated ? " She has mated, so she can lay eggs in her leaf at dusk." : ""}`;
+    $("news").textContent = run.day === 1 ? "" : NEWS[run.day - 1] + (run.day === LAST_DAY && run.mated ? " Don't save her energy for tomorrow. Lay every egg you can before dark." : ""); $("best").textContent = best ? `Your best is ${bestEggs ? `${bestEggs} eggs, and ` : ""}${days(best)}.` : "";
   }
   /** On an upright screen the web and its bush are a tall oval. The shape is set for life when she settles. */
   const shape = () => clamp(Math.round(innerHeight / Math.max(innerWidth, 1) * 20) / 20, 1, 2.4);
@@ -105,7 +113,7 @@ async function main() {
   const fresh = () => open(run.seed ?? crypto.getRandomValues(new Uint32Array(1))[0] % 1000000);
   $("setup").onchange = () => open(s.seed);
   addEventListener("resize", () => { if (!playing && !spring && run.day === 1 && !$("start").hidden && run.tall !== shape()) open(s.seed); });
-  $("setup").onsubmit = e => { e.preventDefault(); $("note").textContent = ""; if (!open(s.seed)) return; if (trial >= 0 && run.day === LAST_DAY) skip(); else remember(); sound.start(); $("start").hidden = true; playing = true; fast = false; ticks = ticker(); canvas.focus({ focusVisible: false }); say(trial >= 0 ? "Her last afternoon. Click where she should go." : "She starts with a single line across the gap.", 5000); };
+  $("setup").onsubmit = e => { e.preventDefault(); if (step === "open" || step === "home") return go(step === "open" ? "home" : "kind", true); $("note").textContent = ""; if (!open(s.seed)) return; if (trial >= 0 && run.day === LAST_DAY) skip(); else remember(); sound.start(); $("start").hidden = true; playing = true; fast = false; ticks = ticker(); canvas.focus({ focusVisible: false }); say(trial >= 0 ? "Her last afternoon. Click where she should go." : run.day === 1 ? NEWS[0] : "She starts with a single line across the gap.", run.day === 1 ? 8000 : 5000); };
   // If the phone shuts the page down in the middle of a day, she comes back at the start of that day. Leaving on purpose forgets it.
   const KEPT = "weaver-day", forget = () => { try { sessionStorage.removeItem(KEPT); } catch { /* not kept */ } };
   const remember = () => { const form = new FormData($("setup")); try { sessionStorage.setItem(KEPT, JSON.stringify({ run: { ...run, seed: s.seed }, place: form.get("place"), size: form.get("size") })); } catch { /* not kept */ } };
@@ -125,7 +133,7 @@ async function main() {
   function endSpring(early = false) {
     if (early) spring.tune?.stop(); spring.done = true; $("toast").textContent = ""; $("fate").textContent = "Her young are on the wind."; $("tally").textContent = `She left ${spring.total.toLocaleString("en")} eggs.`; $("why").textContent = "She never met them. Somewhere the wind sets one down, and it spins a web of its own.";
     $("real").textContent = YEAR; $("real").parentElement.hidden = false; for (const k of ["better", "wider", "survive"]) $(k).parentElement.hidden = true;
-    $("read").replaceChildren(...["orbYear", "balloon"].flatMap((k, i) => { const [text, href] = source(k), a = document.createElement("a"); a.href = href; a.textContent = text; a.target = "_blank"; a.rel = "noopener"; return i ? [" · ", a] : [a]; })); $("read").hidden = false; $("sums").hidden = true; $("again").textContent = "Begin a new life"; $("over").hidden = false; $("over").scrollTop = 0; $("again").focus({ preventScroll: true });
+    $("read").replaceChildren(...["orbYear", "balloon"].flatMap((k, i) => { const [text, href] = source(k), a = document.createElement("a"); a.href = href; a.textContent = text; a.target = "_blank"; a.rel = "noopener"; return i ? [" · ", a] : [a]; })); $("read").hidden = false; $("sums").hidden = true; $("again").textContent = "Begin a new life"; $("over").hidden = false; $("over").scrollTop = $("tale").scrollTop = 0; $("again").focus({ preventScroll: true });
   }
   $("again").onclick = () => { if (!spring && over() && clutches().length) return beginSpring(); $("sums").hidden = false; $("over").hidden = true; $("start").hidden = false; playing = false; const lived = !spring && !over(); run = lived ? { day: run.day + 1, energy: Math.min(80, Math.max(s.eggs ? 25 : 45, s.energy)), mated: s.mated, eggs: run.eggs + s.eggs, sacs: s.eggs ? [...run.sacs, s.eggs] : run.sacs, seed: s.seed } : newLife(); spring?.tune?.stop(); spring = null; greet(); fresh(); $("play").focus(); };
 
@@ -287,13 +295,15 @@ async function main() {
   let nearSilk = []; const grip = (x, y) => {
     let bx = x, by = y, near = 0.0042; for (const i of nearSilk) { const a = silk.a(i), b = silk.b(i), ax = silk.x(a), ay = silk.y(a), ex = silk.x(b) - ax, ey = silk.y(b) - ay, v = clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey || 1), 0, 1), px = ax + ex * v, py = ay + ey * v, d = (px - x) ** 2 + (py - y) ** 2; if (d < near) { near = d; bx = px; by = py; } } return [bx, by]; };
 
+  const phone = matchMedia("(pointer: coarse)").matches;
   function frame(time) {
     if (scene.lost()) { if (spring) spring.from += time - last; last = time; ticks(time); requestAnimationFrame(frame); return; } // wait for the graphics, with the day stopped
     if (playing && last) scene.pace(time - last);
     const dt = clamp((time - last) / 1000, 0, 0.1); if (spring && time - last > 100) spring.from += time - last - 100; last = time; // a hidden page pauses the scene, as it does the tune
     now = time; const t = time / 1000, n = ticks(time);
     if (playing && !spring && s.phase !== NIGHT) { life.step(s.phase === BUILDING ? n * (fast ? 5 : 1) : n); s = life.state(); w = life.walker(); q = life.portia(); he = life.male(); follow(tale, { s, w, q, m: life.dauber(), hidden: hidden(), phases: { DAY } }); settle(); react(); }
-    const wide = canvas.clientWidth, high = canvas.clientHeight, dense = Math.min(devicePixelRatio || 1, 2); if (canvas.width !== Math.round(wide * dense) || canvas.height !== Math.round(high * dense)) { canvas.width = Math.round(wide * dense); canvas.height = Math.round(high * dense); }
+    const wide = canvas.clientWidth, high = canvas.clientHeight, dense = Math.min(devicePixelRatio || 1, phone ? 1.5 : 2); // the markers need no more on a phone
+    if (canvas.width !== Math.round(wide * dense) || canvas.height !== Math.round(high * dense)) { canvas.width = Math.round(wide * dense); canvas.height = Math.round(high * dense); }
     // Fit the whole arch, however big the web.
     let need = 1.2; for (let i = 0; i < N(); i++) if (web.pinned(i)) need = Math.max(need, Math.abs(web.y(i)) + 0.16, (Math.abs(web.x(i)) + (s.high > 1.05 ? i === s.leaf ? 0.19 : 0.05 : i === s.leaf ? 0.26 : 0.12)) * high / Math.max(wide, 1)); half = need;
 
@@ -305,7 +315,8 @@ async function main() {
     if (dry > 0) { sky.tint = sky.tint.map((v, i) => v * mix(1, [1.08, 1.00, 0.88][i], dry)); sky.wet = 0; if (t > dryAt) { dryAt = t + 0.25; scene.leaf(bush.leaves.map((l, i) => [l[0], l[1], l[2] + 0.35 * dry * Math.sin(i * 2.4), l[3] * (1 - 0.22 * dry), clamp(l[4] + 0.95 * dry, 0, 1), ...l.slice(5)])); } }
     const threat = s.bird === WARNING ? 1 : 0; shake = Math.max(0, shake - dt * 2);
     const breeze = [playing ? s.airX * (s.gust || 1) : 0.25 + 0.1 * Math.sin(t * 1.3), playing ? s.airY : 0], blow = [breeze[0] * 1.1 + 0.05, breeze[1] * 0.6 + 0.02]; if (!calmer) { drift[0] += blow[0] * dt; drift[1] += blow[1] * dt; }
-    sound.play("breeze", Math.min(1, Math.abs(s.airX) * (s.gust || 1))); sound.attend(web, life, { live: active(), birds: spring ? now - spring.from > 8500 : s.bird === AWAY && s.phase !== NIGHT && !s.waned && daylight > 0.08 && daylight < 0.93 && life.dauber().state === QUIET, inside, spider: w, wide: half * wide / high });
+    const resting = !playing && !spring && !$("start").hidden; // the start screen has the breeze and birdsong too
+    sound.play("breeze", Math.min(1, Math.abs(resting ? breeze[0] : s.airX * (s.gust || 1)))); sound.attend(web, life, { live: active(), birds: resting || (spring ? now - spring.from > 8500 : s.bird === AWAY && s.phase !== NIGHT && !s.waned && daylight > 0.08 && daylight < 0.93 && life.dauber().state === QUIET), inside: resting ? 0 : inside, spider: w, wide: half * wide / high });
 
     // Her line, or the strand she is laying.
     line = null; if (playing && s.phase === BUILDING && w.line > 0.5 && s.cursor < T()) line = [web.x(web.a(s.cursor)), web.y(web.a(s.cursor)), w.x, w.y]; else if (w.hanging) line = [web.x(w.tie), web.y(w.tie), w.x, w.y];
@@ -414,10 +425,12 @@ async function main() {
     for (const p of pops = pops.filter(p => now - p.from < 1500)) { const a = (now - p.from) / 1500; g.fillStyle = `rgb(255 230 160 / ${1 - a})`; g.font = "22px Palatino, Georgia, serif"; g.textAlign = "center"; g.shadowColor = "#000"; g.shadowBlur = 5; g.fillText(p.text, X(p.x), Y(p.y) - 34 * a); g.shadowBlur = 0; }
   }
 
+  // Writing to the page makes the browser lay it out again, so write only what changed.
+  const put = (el, text) => { if (el.textContent !== String(text)) el.textContent = text; }, stretch = (el, share) => { const v = `${(share * 100).toFixed(1)}%`; if (el.dataset.at !== v) { el.dataset.at = v; el.style.width = v; } };
   function hud() {
-    const on = playing && !spring && s.phase !== NIGHT; $("hud").hidden = $("hour").hidden = !on; if (now > toastUntil || !on && (!spring || spring.done)) $("toast").textContent = "";
-    if (on) { const laid = run.eggs + s.eggs; $("eggs").textContent = laid ? `${laid} eggs` : ""; const e = Math.ceil(s.energy); $("energy").textContent = e; $("hud").classList.toggle("low", e < 20); const bar = $("hud").querySelector(".bar"); bar.setAttribute("aria-valuenow", e); bar.firstElementChild.style.width = `${e}%`;
-      $("part").textContent = `Day ${run.day} · ` + (s.phase === BUILDING ? "Before dawn" : s.phase === DUSK ? "Dusk" : s.clock < MORNING ? "Morning" : "Afternoon"); $("hour").querySelector("i").style.width = `${daylight * 100}%`; }
+    const on = playing && !spring && s.phase !== NIGHT; $("hud").hidden = $("hour").hidden = !on; if (now > toastUntil || !on && (!spring || spring.done)) put($("toast"), "");
+    if (on) { const laid = run.eggs + s.eggs; put($("eggs"), laid ? `${laid} eggs` : ""); const e = Math.ceil(s.energy); put($("energy"), e); $("hud").classList.toggle("low", e < 20); const bar = $("hud").querySelector(".bar"); if (bar.getAttribute("aria-valuenow") !== String(e)) bar.setAttribute("aria-valuenow", e); stretch(bar.firstElementChild, e / 100);
+      put($("part"), `Day ${run.day} · ` + (s.phase === BUILDING ? "Before dawn" : s.phase === DUSK ? "Dusk" : s.clock < MORNING ? "Morning" : "Afternoon")); stretch($("hour").querySelector("i"), daylight); }
     if (active()) {
       let stuck = null; for (let i = 0; i < life.maxPrey; i++) { const p = life.prey(i); if (p.held && !p.wrap) stuck = p; }
       if (stuck && now > toastUntil) teach("stuck", hidden() ? "You feel the web shake. Click where it trembles to go and see." : "Something is stuck. Click it and she'll catch it.");
@@ -429,7 +442,7 @@ async function main() {
       $("tally").textContent = lived ? `${closed() ? "She lived all six of her days" : `She has survived ${days(count)}`}.${record && count > 1 ? " That's your best yet." : ""}` : `${count ? `She survived ${days(count)} and died on day ${run.day}.` : "She died on her first day."}${record && count ? " That's your best yet." : best > count ? ` Your best is ${days(best)}.` : ""}`; if (eggs) $("tally").textContent = `She has left ${eggs} eggs${most ? ", your best yet" : bestEggs > eggs ? `. Your best is ${bestEggs}` : ""}. ` + $("tally").textContent; $("again").textContent = !over() ? `On to day ${run.day + 1}` : clutches().length ? "See what became of her eggs" : "Begin a new life";
       $("over").hidden = false; const end = closed() ? closing(s.last, eggs, s.mated) : explain(s.fate, tale, s, ["gnat", "moth", "beetle", "butterfly", "wasps"].map(k => s[k])); $("fate").textContent = end.head; $("why").textContent = end.what;
       for (const k of ["better", "real", "wider", "survive"]) { $(k).textContent = end[k] ?? ""; $(k).parentElement.hidden = !end[k]; }
-      $("read").replaceChildren(...(end.links ?? []).flatMap((k, i) => { const [text, href] = source(k), a = document.createElement("a"); a.href = href; a.textContent = text; a.target = "_blank"; a.rel = "noopener"; return i ? [" · ", a] : [a]; })); $("read").hidden = !end.links; $("over").scrollTop = 0;
+      $("read").replaceChildren(...(end.links ?? []).flatMap((k, i) => { const [text, href] = source(k), a = document.createElement("a"); a.href = href; a.textContent = text; a.target = "_blank"; a.rel = "noopener"; return i ? [" · ", a] : [a]; })); $("read").hidden = !end.links; $("over").scrollTop = $("tale").scrollTop = 0;
       const ate = ["gnat", "moth", "beetle", "butterfly", "wasps"].map((k, i) => [s[k], NAMES[i].toLowerCase()]).filter(([c]) => c).map(([c, k]) => `${c} ${c === 1 ? k : k === "butterfly" ? "butterflies" : k + "s"}`).join(", ") || "nothing", rows = [["Energy left", Math.ceil(s.energy)], ["Ate", ate], ["Got away", s.slipped], ["Birds", s.birds], ...(s.eggs ? [["Eggs laid tonight", s.eggs]] : []), ...(s.supper ? [["Males eaten", s.supper]] : []), ["Spent on silk", Math.round(s.spent)], ["Regained from silk", Math.round(s.back)]];
       $("sums").replaceChildren(...rows.flatMap(([k, v]) => { const a = document.createElement("dt"), b = document.createElement("dd"); a.textContent = k; b.textContent = v; const pair = document.createElement("div"); pair.append(a, b); return [pair]; })); $("again").focus({ preventScroll: true });
     }
@@ -437,8 +450,10 @@ async function main() {
   window.demo = { web, life, scene, busy: () => playing, state: () => s, set fast(v) { fast = v; } };
   if (trial >= 0) run = { day: LAST_DAY, energy: 80, mated: true, eggs: 240, sacs: [240], seed: 1 };
   const returned = trial < 0 && recall(); greet(); fresh(); if (returned) logged(`page was SHUT DOWN during day ${run.day}`); $("report").hidden = !troubled(); if (returned) $("note").textContent = `The page was shut down, so she's back at the start of day ${run.day}.`;
-  // The test links open straight into the ending. Browsers allow sound only after the first click or key.
-  if (trial >= 0) { $("setup").requestSubmit(); for (const k of ["pointerdown", "keydown"]) addEventListener(k, () => sound.start(), { once: true }); }
+  // Browsers allow sound only after the first tap, click, or key, so the breeze and birds begin then.
+  for (const k of ["pointerup", "touchend", "click", "keydown"]) addEventListener(k, () => sound.start(), { once: true, passive: true });
+  // The test links open straight into the ending.
+  if (trial >= 0) $("setup").requestSubmit();
   requestAnimationFrame(frame);
 }
 main().catch(e => { fail(`The game could not start: ${e.message}. Closing other tabs or apps may help.`, `could not start: ${e.message}`); console.error(e); });

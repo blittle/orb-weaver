@@ -129,13 +129,13 @@ void main(){ vec3 c=vec3(0); for(int y=0;y<2;y++)for(int x=0;x<2;x++) c+=texture
   float m=max(c.r,max(c.g,c.b)); c*=uCut>0.?max(m-uCut,0.)/max(m,1e-4):1.; o=vec4(min(c,vec3(20)),1); }`;
 const UP = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform vec2 uStep;
 void main(){ vec3 c=texture(uTex,uv).rgb*4.; for(int i=0;i<4;i++){ vec2 d=vec2(i%2,i/2)*2.-1.; c+=texture(uTex,uv+d*uStep).rgb*2.; c+=texture(uTex,uv+(i<2?vec2(d.x,0):vec2(0,d.x))*uStep*1.4).rgb; } o=vec4(c/16.,1); }`;
-const FINISH = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform sampler2D uGlow; uniform float uBloom; uniform float uTime; uniform vec2 uPixels; uniform vec3 uTint; uniform vec4 uHaze; uniform float uChill; uniform float uDry;
+const FINISH = COMMON + `in vec2 uv; out vec4 o; uniform sampler2D uTex; uniform sampler2D uGlow; uniform sampler2D uFog; uniform float uBloom; uniform float uTime; uniform vec2 uPixels; uniform vec3 uTint; uniform vec4 uHaze; uniform float uChill; uniform float uDry;
 void main(){ vec2 c=uv-.5; float r=length(c*vec2(uPixels.x/uPixels.y,1.)); vec2 px=1./uPixels; vec3 col=texture(uTex,uv).rgb;
   // Only the far corners go soft, so both webs stay sharp.
   if(r>1.){ float soft=smoothstep(1.0,1.2,r)*2.; vec3 blur=vec3(0); for(int i=0;i<8;i++){ float a=float(i)*.7854; blur+=textureLod(uTex,uv+vec2(cos(a),sin(a))*px*soft,0.).rgb; } col=mix(col,blur/8.,smoothstep(1.0,1.12,r)); }
   // From inside the leaf the web is only a blur. uHaze: how much, then the place that stays sharp.
   if(uHaze.x>.001){ vec2 from=(uv-uHaze.yz)*vec2(uPixels.x/uPixels.y,1.); float far=smoothstep(.10,.30,length(from))*uHaze.x; vec3 fog=vec3(0); float spin=hash(gl_FragCoord.xy)*.5;
-    for(int i=0;i<40;i++){ float f=(float(i)+.5)/40., a=float(i)*2.39996+spin; fog+=min(texture(uTex,uv+vec2(cos(a),sin(a))*sqrt(f)*vec2(uPixels.y/uPixels.x,1.)*.016*far).rgb,vec3(.55)); } col=mix(col,fog/40.,smoothstep(0.,.25,far))*(1.-.42*far); }
+    for(int i=0;i<20;i++){ float f=(float(i)+.5)/20., a=float(i)*2.39996+spin; fog+=min(textureLod(uFog,uv+vec2(cos(a),sin(a))*sqrt(f)*vec2(uPixels.y/uPixels.x,1.)*.016*far,0.).rgb,vec3(.55)); } col=mix(col,fog/20.,smoothstep(0.,.25,far))*(1.-.42*far); }
   col+=texture(uGlow,uv).rgb*uBloom; col=mix(col,dot(col,vec3(.3,.55,.15))*vec3(1.15,1.24,1.36)+vec3(.016,.020,.028),uChill);
   // Drought turns the greens to straw.
   if(uDry>.001){ float green=smoothstep(.0,.35,(col.g-max(col.r*.92,col.b))/max(col.g,.002)); col=mix(col,dot(col,vec3(.35,.60,.05))*vec3(1.55,1.02,.46)+vec3(.006,.003,0.),uDry*(.35+.65*green)); }
@@ -527,7 +527,7 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
     silk.set(lines); dew.set(drops); twigs.set(wood);
   }
 
-  let scene, back, stirred, glow = [], shone = [0, 0], place = 1; // 0 is an open gap, 1 a hedge, 2 deep bramble
+  let scene, back, stirred, fog, glow = [], shone = [0, 0], place = 1; // 0 is an open gap, 1 a hedge, 2 deep bramble
   const sun = [0, 0];
   // Where the light sits in the frame: horizontal and vertical share of its height, from the middle.
   const LIGHT = [0, 0.43];
@@ -535,9 +535,9 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
     const w = Math.max(2, Math.round(canvas.clientWidth * options.density)), h = Math.max(2, Math.round(canvas.clientHeight * options.density));
     sun[0] = LIGHT[0] * 2 * half; sun[1] = -LIGHT[1] * 2 * half;
     if (scene?.w === w && scene?.h === h) { if (Math.hypot(LIGHT[0] - shone[0], LIGHT[1] - shone[1]) > 0.012) paint(); return; }
-    if (scene) [scene, back, stirred, ...glow].forEach(drop);
+    if (scene) [scene, back, stirred, fog, ...glow].forEach(drop);
     canvas.width = w; canvas.height = h;
-    scene = target(w, h); back = target(Math.ceil(w / 3), Math.ceil(h / 3)); stirred = target(back.w, back.h); glow = [];
+    scene = target(w, h); back = target(Math.ceil(w / 3), Math.ceil(h / 3)); stirred = target(back.w, back.h); fog = target(Math.ceil(w / 4), Math.ceil(h / 4)); glow = [];
     for (let k = 1, gw = w, gh = h; k <= 6; k++) { gw = Math.max(1, gw >> 1); gh = Math.max(1, gh >> 1); glow.push(target(gw, gh)); }
     paint();
   }
@@ -607,6 +607,10 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
     if (shade) { use(P.shade, time); gl.uniform4fv(P.shade.u.uAt, shade.at); gl.uniform1f(P.shade.u.uDeep, shade.deep); full(); }
     if (air) pollen(true, time, half, aspect);
     gl.disable(gl.BLEND);
+    // A small, soft copy for the view from inside the leaf. The first bloom surface is free until the bloom starts.
+    if (sky?.haze?.[0] > 0.001) { for (const [a, b] of [[scene, glow[0]], [glow[0], fog], [fog, glow[2]]]) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, a.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, b.f); gl.blitFramebuffer(0, 0, a.w, a.h, 0, 0, b.w, b.h, gl.COLOR_BUFFER_BIT, gl.LINEAR); }
+      // Spread it once more, so that a few samples leave no ghosts of the threads.
+      gl.useProgram(P.up.p); for (const [a, b] of [[glow[2], glow[1]], [glow[1], fog]]) { gl.bindFramebuffer(gl.FRAMEBUFFER, b.f); gl.viewport(0, 0, b.w, b.h); bind(0, a.t, P.up.u.uTex); gl.uniform2f(P.up.u.uStep, 1 / a.w, 1 / a.h); full(); } }
     const bloom = options.glow;
     if (bloom) {
       let from = scene; gl.useProgram(P.down.p);
@@ -618,7 +622,7 @@ export function openScene(canvas, { maxNodes, maxThreads }, { nature = false, le
       gl.disable(gl.BLEND);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, scene.w, scene.h); gl.useProgram(P.finish.p);
-    bind(0, scene.t, P.finish.u.uTex); bind(1, glow[0].t, P.finish.u.uGlow); gl.uniform1f(P.finish.u.uBloom, bloom ? 0.32 : 0);
+    bind(0, scene.t, P.finish.u.uTex); bind(1, glow[0].t, P.finish.u.uGlow); bind(2, fog.t, P.finish.u.uFog); gl.uniform1f(P.finish.u.uBloom, bloom ? 0.32 : 0);
     gl.uniform3fv(P.finish.u.uTint, sky?.tint ?? [1, 1, 1]); const hz = sky?.haze ?? [0, 0, 0]; gl.uniform4f(P.finish.u.uHaze, hz[0], (hz[1] + view[3]) * view[0] * 0.5 + 0.5, 0.5 - (hz[2] + view[2]) * view[1] * 0.5, 0);
     gl.uniform1f(P.finish.u.uChill, chill); gl.uniform1f(P.finish.u.uDry, dry); gl.uniform1f(P.finish.u.uTime, time % 97); gl.uniform2f(P.finish.u.uPixels, scene.w, scene.h); full();
   }

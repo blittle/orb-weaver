@@ -2,7 +2,7 @@
 // The game waits, and the scene is built again from what was last asked of it.
 import { openScene } from "./scene.js";
 /** Which copy of the game this is. tools/site.py fills it in. */
-const BUILD = "54610889";
+const BUILD = "9a8f5f1d";
 
 // What the graphics did, so a failure can be reported. It stays on this device unless the player copies it, and it outlives a page that the phone shuts down.
 const LOG = "weaver-graphics"; let events = [], chip = "never started", size = "none", why = "";
@@ -59,9 +59,9 @@ export async function openSteady(id, sizes, options, { waiting = () => {}, back 
   const pace = gap => {
     if (settled || lost || document.hidden || gap > 250) { gaps = []; return; }
     gaps.push(gap); if (gaps.length < 100) return;
-    const typical = gaps.sort((a, b) => a - b)[60]; gaps = [];
-    if (before) { if (typical > before * 0.92) { sharp = was; settled = true; return; } before = 0; }
-    if (typical > 19.5 && sharp > 0.6) { was = sharp; before = typical; sharp = Math.max(0.6, sharp * 0.85); note(`slow frames, ${typical.toFixed(0)} ms: sharpness now ${sharp.toFixed(2)}`); }
+    gaps.sort((a, b) => a - b); const typical = gaps[60], beat = Math.max(gaps[20], 8), late = gaps.filter(g => g > beat * 1.5).length / 100, cost = Math.max(typical, 16.7) * (1 + 2 * late); gaps = [];
+    if (before) { if (cost > before * 0.92) { sharp = was; settled = true; return; } before = 0; }
+    if ((typical > 19.5 || late > 0.08) && sharp > 0.6) { was = sharp; before = cost; sharp = Math.max(0.6, sharp * 0.85); note(`slow frames, ${typical.toFixed(0)} ms and ${(late * 100).toFixed(0)}% late: sharpness now ${sharp.toFixed(2)}`); }
   };
   const keep = k => (...a) => { last[k] = a; if (k === "grow") delete last.leaf; if (!lost) scene[k](...a); };
   return { dress: keep("dress"), grow: keep("grow"), leaf: keep("leaf"), look: (...a) => { if (!lost) scene.look(...a); }, draw: a => { if (!lost) scene.draw(a); }, pace, lost: () => lost, sharpness: () => sharp, bench: (...a) => scene.bench(...a), get options() { return scene.options; } };
