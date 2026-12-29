@@ -1,6 +1,10 @@
 // The page for one day as an orb weaver. It draws what the core says and passes on orders.
 import { loadCore, openLife, ticker, DO, NONE, FRAME, RADIAL, SPIRAL, TEMP, SIGNAL, TWIG, BUILDING, DAY, DUSK, NIGHT, AWAY, WARNING, WATCHING, STRIKING, LEAVING, ABSENT, COURTING, NEARING, MATING, THIEVING, FLEEING, QUIET, COMING, SEARCHING, CHASING, GOING, GONE, STALKING, CROUCHING, RETREATING } from "./core.js";
-import { openScene, openSpider } from "./scene.js";
+import { openSpider } from "./scene.js";
+import { openSteady, note as logged, report, troubled } from "./steady.js";
+/** Show what went wrong, with the details ready to copy or screenshot. */
+function fail(text, problem) { const box = document.getElementById("trouble"); box.hidden = false; box.firstElementChild.textContent = text; document.getElementById("details").textContent = report(problem); for (const id of ["details", "copy", "retry"]) document.getElementById(id).hidden = false; }
+async function copy(button) { const text = document.getElementById("details").textContent || report(); try { await navigator.clipboard.writeText(text); button.textContent = "Copied"; } catch { document.getElementById("details").textContent = text; button.textContent = "Couldn't copy. Take a screenshot instead."; } }
 import { openSound } from "./sound.js";
 import { newTale, follow, explain, closing, YEAR, source } from "./endings.js";
 import { openSpring, sacsAt, stalks } from "./spring.js";
@@ -18,7 +22,9 @@ function skyAt(t) {
 }
 
 async function main() {
-  const web = await loadCore(), life = openLife(web), sound = openSound(), scene = openScene($("scene"), { maxNodes: web.maxNodes, maxThreads: web.maxThreads }, { nature: true });
+  const web = await loadCore(), life = openLife(web), sound = openSound(), trouble = text => { $("trouble").hidden = !text; $("trouble").firstElementChild.textContent = text; $("details").textContent = ""; $("copy").textContent = "Copy error details"; for (const id of ["details", "copy", "retry"]) $(id).hidden = true; };
+  const scene = await openSteady("scene", { maxNodes: web.maxNodes, maxThreads: web.maxThreads }, { nature: true }, {
+    waiting: () => { trouble("One moment. Your device paused the graphics."); }, back: () => trouble(""), gone: () => fail("Your device won't give the graphics back. Closing other tabs or apps may help.", `lost on day ${run.day}, and not given back`) });
   const canvas = $("view"), g = canvas.getContext("2d"), KINDS = [openSpider(3, 0.066), openSpider(1, 0.078), openSpider(4, 0.094)], stalker = openSpider(2, 0.074), suitor = openSpider(1, 0.046), calmer = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let spider = KINDS[1], s = life.state(), w = life.walker(), playing = false, fast = false, ticks = ticker(), now = 0, last = 0, toastUntil = 0, heard = 70, half = 1.9, home = [], perch = [0, 0], pointer = null, inside = 0, felt = [], beats = new Map(), pops = [], drift = [0, 0], wasBird = AWAY, birdSide = 1, was = {}, daylight = 0, shake = 0, stoppedAt = 0, roundAt = -9, poses = new Map(), tale = newTale(), hunter = 0, q = null, wasQ = {}, he = null, wasHe = {}, heShown = 0, shiveredAt = -9, stepAt = 0, stepTo = [0, 0], lurk = 0, bush = null, spring = null;
   const known = (() => { try { return JSON.parse(localStorage.getItem("weaver-known") ?? "{}"); } catch { return {}; } })();
@@ -99,7 +105,13 @@ async function main() {
   const fresh = () => open(run.seed ?? crypto.getRandomValues(new Uint32Array(1))[0] % 1000000);
   $("setup").onchange = () => open(s.seed);
   addEventListener("resize", () => { if (!playing && !spring && run.day === 1 && !$("start").hidden && run.tall !== shape()) open(s.seed); });
-  $("setup").onsubmit = e => { e.preventDefault(); $("note").textContent = ""; if (!open(s.seed)) return; if (trial >= 0 && run.day === LAST_DAY) skip(); sound.start(); $("start").hidden = true; playing = true; fast = false; ticks = ticker(); canvas.focus({ focusVisible: false }); say(trial >= 0 ? "Her last afternoon. Click where she should go." : "She starts with a single line across the gap.", 5000); };
+  $("setup").onsubmit = e => { e.preventDefault(); $("note").textContent = ""; if (!open(s.seed)) return; if (trial >= 0 && run.day === LAST_DAY) skip(); else remember(); sound.start(); $("start").hidden = true; playing = true; fast = false; ticks = ticker(); canvas.focus({ focusVisible: false }); say(trial >= 0 ? "Her last afternoon. Click where she should go." : "She starts with a single line across the gap.", 5000); };
+  // If the phone shuts the page down in the middle of a day, she comes back at the start of that day. Leaving on purpose forgets it.
+  const KEPT = "weaver-day", forget = () => { try { sessionStorage.removeItem(KEPT); } catch { /* not kept */ } };
+  const remember = () => { const form = new FormData($("setup")); try { sessionStorage.setItem(KEPT, JSON.stringify({ run: { ...run, seed: s.seed }, place: form.get("place"), size: form.get("size") })); } catch { /* not kept */ } };
+  const recall = () => { let kept = null; try { kept = JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* none */ } forget(); if (!(kept?.run?.day >= 1)) return false;
+    run = kept.run; for (const k of ["place", "size"]) { const pick = document.querySelector(`#setup input[name=${k}][value="${+kept[k]}"]`); if (pick) pick.checked = true; } return true; };
+  addEventListener("pagehide", forget); addEventListener("pageshow", e => { if (e.persisted && playing && !spring && s.phase !== NIGHT && trial < 0) remember(); });
   /** For testing only: go to her last afternoon as the ending begins, on a seed whose web is still mostly whole by then. */
   function skip() {
     run.seed = 10; open(10); while (life.state().phase === BUILDING) life.step(60); life.order(DO.LEAF);
@@ -229,7 +241,7 @@ async function main() {
     if (s.phase !== was.phase) {
       if (s.phase === DAY) { fast = false; say("The web is ready. She waits in her leaf, holding the signal thread.", 6000); }
       if (s.phase === DUSK && s.last < 0) say("The light is going. Click the center to eat the web, then go to your leaf to " + (s.mated ? "lay eggs and sleep." : "sleep."), 8000);
-      if (s.phase === NIGHT) { stoppedAt = now; sound.play(s.fate === 0 ? "win" : "lose"); if (closed() && trial < 0) { turn = (turn + 1) % 3; try { localStorage.setItem("weaver-ending", turn); } catch { /* not kept */ } } }
+      if (s.phase === NIGHT) { forget(); stoppedAt = now; sound.play(s.fate === 0 ? "win" : "lose"); if (closed() && trial < 0) { turn = (turn + 1) % 3; try { localStorage.setItem("weaver-ending", turn); } catch { /* not kept */ } } }
     }
     if (s.waned && !was.waned && s.mated && !s.eggs) say("She's heavy with eggs. She can lay them in her leaf now.", 6000);
     if (s.bird !== was.bird) {
@@ -276,6 +288,8 @@ async function main() {
     let bx = x, by = y, near = 0.0042; for (const i of nearSilk) { const a = silk.a(i), b = silk.b(i), ax = silk.x(a), ay = silk.y(a), ex = silk.x(b) - ax, ey = silk.y(b) - ay, v = clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey || 1), 0, 1), px = ax + ex * v, py = ay + ey * v, d = (px - x) ** 2 + (py - y) ** 2; if (d < near) { near = d; bx = px; by = py; } } return [bx, by]; };
 
   function frame(time) {
+    if (scene.lost()) { if (spring) spring.from += time - last; last = time; ticks(time); requestAnimationFrame(frame); return; } // wait for the graphics, with the day stopped
+    if (playing && last) scene.pace(time - last);
     const dt = clamp((time - last) / 1000, 0, 0.1); if (spring && time - last > 100) spring.from += time - last - 100; last = time; // a hidden page pauses the scene, as it does the tune
     now = time; const t = time / 1000, n = ticks(time);
     if (playing && !spring && s.phase !== NIGHT) { life.step(s.phase === BUILDING ? n * (fast ? 5 : 1) : n); s = life.state(); w = life.walker(); q = life.portia(); he = life.male(); follow(tale, { s, w, q, m: life.dauber(), hidden: hidden(), phases: { DAY } }); settle(); react(); }
@@ -422,9 +436,11 @@ async function main() {
   }
   window.demo = { web, life, scene, busy: () => playing, state: () => s, set fast(v) { fast = v; } };
   if (trial >= 0) run = { day: LAST_DAY, energy: 80, mated: true, eggs: 240, sacs: [240], seed: 1 };
-  greet(); fresh();
+  const returned = trial < 0 && recall(); greet(); fresh(); if (returned) logged(`page was SHUT DOWN during day ${run.day}`); $("report").hidden = !troubled(); if (returned) $("note").textContent = `The page was shut down, so she's back at the start of day ${run.day}.`;
   // The test links open straight into the ending. Browsers allow sound only after the first click or key.
   if (trial >= 0) { $("setup").requestSubmit(); for (const k of ["pointerdown", "keydown"]) addEventListener(k, () => sound.start(), { once: true }); }
   requestAnimationFrame(frame);
 }
-main().catch(e => { document.getElementById("error").textContent = `Could not start: ${e.message}`; console.error(e); });
+main().catch(e => { fail(`The game could not start: ${e.message}. Closing other tabs or apps may help.`, `could not start: ${e.message}`); console.error(e); });
+for (const id of ["copy", "report"]) document.getElementById(id).onclick = e => copy(e.currentTarget);
+document.getElementById("retry").onclick = () => location.reload();

@@ -351,3 +351,11 @@ Steps 1, 4, and 5 carry the risk. If hunting by feel or the bird doesn't work, w
 ## Later, if the day is fun
 
 A growing spider with molts, seasons, rain and dew, and a daughter who carries on after her mother dies.
+
+## On a phone
+
+- **Installing:** the published site can go on the home screen and opens full screen. The manifest, icon and worker are in `web/app/`, and `tools/site.py` adds them to the site. The local copy never uses the worker, so edits show at once. The start screen offers it on phones only.
+- **Offline:** the worker keeps every file. Its version comes from the files, so a phone fetches the game again only after a change, and shows it the next time the game opens.
+- **Losing the graphics:** `web/steady.js` stops the day, asks for the graphics back, and rebuilds the scene with fewer pixels. If the page itself is shut down, she returns to the start of that day.
+- **Speed:** the soft background is stirred at a third of the size. Phones draw at most 1.1 million pixels, store them in half the space, and drop the resolution when frames come too slowly.
+- **Sound:** the page asks to play as media, so an iPhone's silent switch should not mute it, and any tap wakes sound that a call or locked screen stopped.

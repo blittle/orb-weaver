@@ -3,12 +3,21 @@
 The spider's life becomes the front page and the duel moves to duel.html. Test pages, test sounds,
 and the links that skip to an ending stay behind. Build web/web.wasm first (see README.md).
 """
-import pathlib, shutil, sys
+import hashlib, json, pathlib, shutil, sys
 
 web, out = pathlib.Path(__file__).resolve().parent.parent / "web", pathlib.Path(sys.argv[1])
 out.mkdir(parents=True)  # Fails if the folder exists, so it never overwrites anything.
 REPO = "https://github.com/blittle/orb-weaver"
-ICON = '<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🕸️</text></svg>">\n'
+ICON = '<link rel="icon" href="icon-192.png">\n'
+# What phones need to put the game on the home screen and open it full screen.
+APP = '''<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#07100c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Orb-weaver">
+'''
 
 
 def copy(name, to=None, *changes):
@@ -20,14 +29,30 @@ def copy(name, to=None, *changes):
 
 
 copy("life.html", "index.html",
-     ("<title>", ICON + '<meta name="description" content="Live as an orb weaver: build before dawn, hunt through the day, and hide from what hunts you.">\n<title>'),
-     ('<p id="best" class="dim"></p>', f'<p id="best" class="dim"></p>\n  <p class="dim" style="font-size:13px"><a href="duel.html" style="color:inherit">Two-player duel</a> · <a href="{REPO}" style="color:inherit">Source</a> · Bird sounds: <a href="https://www.nps.gov/yell/learn/photosmultimedia/soundlibrary.htm" style="color:inherit">National Park Service</a></p>'))
+     ("<title>", ICON + APP + '<meta name="description" content="Live as an orb weaver: build before dawn, hunt through the day, and hide from what hunts you.">\n<title>'),
+     ('<p id="best" class="dim"></p>', f'<p id="best" class="dim"></p>\n  <p class="dim" style="font-size:13px"><a href="duel.html" style="color:inherit">Two-player duel</a> · <a href="{REPO}" style="color:inherit">Source</a> · Bird sounds: <a href="https://www.nps.gov/yell/learn/photosmultimedia/soundlibrary.htm" style="color:inherit">National Park Service</a></p>\n  <p class="dim" id="install" style="font-size:14px;margin-top:8px" hidden></p>'),
+     ("</style>", "  .link { border: 0; background: none; padding: 6px; color: var(--gold); text-decoration: underline; text-underline-offset: 3px; } .link:hover { background: none; }\n</style>"),
+     ('<script type="module" src="life.js"></script>', '<script type="module" src="life.js"></script>\n<script type="module" src="app.js"></script>'))
 copy("index.html", "duel.html", ("<title>", ICON + "<title>"),
      (' · <a href="insects.html">Bugs up close</a> · <a href="sandbox.html">Sandbox</a> · <a href="spider.html">Watch the spider</a>', ' · <a href="./">A day in the web</a>'))
 copy("life.js", None, ('new URLSearchParams(location.search).get("last")', "null"))
-for name in ["core.js", "scene.js", "wild.js", "sound.js", "music.js", "spring.js", "endings.js"]:
+for name in ["core.js", "scene.js", "wild.js", "steady.js", "sound.js", "music.js", "spring.js", "endings.js"]:
     copy(name)
 shutil.copy(web / "web.wasm", out)
 for folder in ["wings", "birds"]:
     shutil.copytree(web / "audio" / folder, out / "audio" / folder)
+for name in ["app.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"]:
+    shutil.copy(web / "app" / name, out)
+
+# Error reports say which version they came from.
+files = sorted(p for p in out.rglob("*") if p.is_file())
+steady, build = out / "steady.js", hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()[:8]
+text = steady.read_text(); assert text.count('BUILD = "local copy"') == 1
+steady.write_text(text.replace('BUILD = "local copy"', f'BUILD = "{build}"'))
+
+# The version comes from the files themselves, so phones fetch the game again only when something changed.
+files = sorted(p for p in out.rglob("*") if p.is_file())
+version = hashlib.sha256(b"".join(p.relative_to(out).as_posix().encode() + p.read_bytes() for p in files)).hexdigest()[:12]
+names = ["./"] + [p.relative_to(out).as_posix() for p in files if p.name != "index.html"]
+(out / "sw.js").write_text((web / "app" / "sw.js").read_text().replace("__VERSION__", version).replace("__FILES__", json.dumps(names)))
 (out / ".nojekyll").touch()
