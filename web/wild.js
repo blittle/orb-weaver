@@ -44,7 +44,7 @@ void main(){ float x=q.x/max(len,1e-4), bow=how.z*len*x*(.13*sin(x*4.2+uTime*1.6
   if(a<.004) discard; float sun=exp(-length(uSun-w)*.6), glint=.35+.65*noise(vec2(q.x*26.+how.x*5.,uTime*.8)); vec3 c=vec3(.85,.86,.80)*(.45+1.5*sun)*glint+vec3(.10); o=vec4(c*a,a*.6); }`;
 
 export const LEAF_V = world => world + `layout(location=0) in vec4 at; layout(location=1) in vec4 look; uniform vec2 uWind; uniform float uTime; out vec2 q; out vec2 w; flat out vec4 how; flat out float fine; flat out vec2 toward;
-void main(){ float beat=look.y*6.3, sway=(1.-look.z)*(.10*sin(uTime*1.7+beat)+.05*sin(uTime*4.3+beat*2.))*(.35+length(uWind)*1.2)+uWind.x*.22*(1.-look.z);
+void main(){ float beat=look.y*6.3, sway=(1.-look.z)*(.10*sin(uTime*1.7+beat)+.05*sin(uTime*4.3+beat*2.))*(.18+length(uWind)*1.2)+uWind.x*.22*(1.-look.z);
   float t=at.z+sway, c=cos(t), s=sin(t); q=vec2(float(gl_VertexID%2)*1.36-.18,(float(gl_VertexID/2)*2.-1.)*.62); how=look; fine=2./(uPixels.y*uView.y)/at.w;
   vec2 p=vec2(q.x*c-q.y*s,q.x*s+q.y*c)*at.w; w=at.xy+p; vec2 to=normalize(uSun-w); toward=vec2(to.x*c+to.y*s,-to.x*s+to.y*c); gl_Position=vec4(clip(w),0,1); }`;
 // look: color from green to autumn brown, a random phase, how curled it is, and which part to draw.
