@@ -563,7 +563,15 @@ pub fn order(mut l: Life, nodes: [Node], threads: [Thread], prey: [Prey], what: 
         l.quit()
         return DONE
     }
-    if what == BITE_HIM { return if bite_him(mut l) { DONE } else { NOTHING_THERE } }
+    if what == BITE_HIM {
+        if l.s.state == ABSENT { return NOTHING_THERE }
+        if bite_him(mut l) { return DONE }
+        l.quit()
+        l.w.stay = 0
+        if !l.w.send(nodes, threads, l.s.w.x, l.s.w.y, 0.5) { return NO_WAY }
+        l.doing = BITE_HIM
+        return DONE
+    }
     if what == SLEEP {
         if l.phase != DUSK || l.last != 0 || !l.in_leaf(nodes) || l.load > 0 { return NOT_NOW }
         l.finish(ALIVE)
@@ -977,6 +985,7 @@ pub fn live(mut l: Life, mut nodes: [Node], mut threads: [Thread], mut prey: [Pr
         l.finish(POUNCED)
         return
     }
+    chase_him(mut l, nodes, threads)
     court(mut l, mut nodes, threads, mut prey)
     if seek(mut l, nodes) {
         l.finish(STUNG)

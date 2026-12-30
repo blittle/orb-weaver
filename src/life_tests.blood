@@ -433,6 +433,35 @@ test "a bird may spit out only the spiny one, and that costs her" (seed: u64, mu
 }
 
 @tag("life")
+test "hunting the male ends with him eaten or gone, and she is free again" (seed: u64, mut t: std.Tape) {
+    let d = Den.shaped(seed.to_u32() + 401, 1, 1, 1.0 + t.pick(5).to_f64() * 0.35)
+    assert dawn(mut d.life, SUITOR_DAY, 60.0, false)
+    d.build()
+    d.life.p.due = NONE
+    d.life.m.due = NONE
+    let _ = d.order(GO_LEAF, 0)
+    assert d.order(BITE_HIM, 0) == NOTHING_THERE
+    let wait = t.pick(4000).to_u32()
+    for i in 0..17000 {
+        d.life.energy = 60.0
+        d.life.bird = AWAY
+        d.life.bird_left = 5000
+        d.run(1)
+        if d.life.s.state != ABSENT && d.life.s.here > wait {
+            assert d.order(BITE_HIM, 0) == DONE
+            for j in 0..2400 {
+                d.life.bird = AWAY
+                d.life.bird_left = 5000
+                if d.life.doing == BITE_HIM { d.run(1) }
+            }
+            assert d.life.s.state == ABSENT && d.life.doing == IDLE && d.life.supper <= 1 && d.life.mated == 0
+            return
+        }
+    }
+    assert false
+}
+
+@tag("life")
 test "a male mates only with a quiet spider at the center, and shaking drives him off" (seed: u64, mut t: std.Tape) {
     let d = Den.shaped(seed.to_u32() + 401, 1, 1, 1.0 + t.pick(5).to_f64() * 0.35)
     assert dawn(mut d.life, SUITOR_DAY, 60.0, false)

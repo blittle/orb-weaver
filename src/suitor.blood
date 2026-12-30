@@ -24,6 +24,10 @@ pub const STAY_TICKS: u32 = 7200
 pub const THEFT_TICKS: u32 = 300
 pub const MALE_REACH: f64 = 0.26
 pub const MALE_FOOD: f64 = 12.0
+/// How near she can come before he bolts. Walking by, it is WARY. Hunted, it is his nerve times
+/// ALERT, from 0.2 to 0.4, so some males see her coming and some never do.
+pub const WARY: f64 = 0.25
+pub const ALERT: f64 = 0.25
 /// Energy she puts into eggs in a second, eggs for each point, and the least she can keep.
 pub const LAY_RATE: f64 = 6.0
 pub const EGGS_PER_ENERGY: f64 = 10.0
@@ -79,6 +83,17 @@ pub fn Life.male_gap(l: Life) -> f64 {
     std.f64.sqrt(dx * dx + dy * dy)
 }
 
+/// She runs after him until she has him or he is gone. She is a little faster, so he needs a head start.
+pub fn chase_him(mut l: Life, nodes: [Node], threads: [Thread]) {
+    if l.doing != BITE_HIM { return }
+    let over = l.s.state == ABSENT || bite_him(mut l)
+    if !over && l.w.mode == ON_SILK && l.tick % 12 == 0 { over = !l.w.send(nodes, threads, l.s.w.x, l.s.w.y, 0.5) }
+    if over {
+        l.quit()
+        l.w.goal = NONE
+    }
+}
+
 /// She strikes. Works only once he is close.
 pub fn bite_him(mut l: Life) -> bool {
     if l.s.state == ABSENT || l.w.mode != ON_SILK || l.male_gap() > MALE_REACH { return false }
@@ -130,7 +145,7 @@ pub fn court(mut l: Life, mut nodes: [Node], threads: [Thread], mut prey: [Prey]
         if l.shaking == 1 { l.s.nerve -= DT }
         let danger = l.bird == WATCHING || l.bird == STRIKING || l.m.state == SEARCHING || l.m.state == CHASING
         // He bolts if she comes at him.
-        let rushed = l.w.moving == 1 && gap < 0.25 && l.s.state != MATING
+        let rushed = l.w.moving == 1 && gap < if l.doing == BITE_HIM { l.s.nerve * ALERT } else { WARY } && l.s.state != MATING
         if l.s.nerve <= 0.0 || danger || rushed || l.phase != DAY || l.s.here > STAY_TICKS {
             l.s.flee(nodes, threads, 0)
             // Scared by a hunter, he tries again once it has gone.

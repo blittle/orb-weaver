@@ -79,8 +79,8 @@ Nothing is held down or dragged. A job carries on by itself, and clicking anywhe
 | A bitten or wrapped insect | Eat it there |
 | The leaf, while she is beside a bitten or wrapped insect | Carry it home and eat it there. A second click drops the job and runs |
 | Her, or press Space | Drop. Again to climb back |
-| Portia, or a male who is not close | Shake the web until it leaves, or until the next click |
-| A male who is close | Eat him |
+| Portia | One jolt of the web. Keep going until it leaves |
+| A male | She runs after him and eats him |
 | Before dawn; the leaf during the sticky spiral | Build faster or slower; stop building early |
 | At dusk, the center | Eat the web |
 | At dusk, the leaf she is in | Lay eggs if she has mated, click again to stop, then again to sleep |
@@ -231,8 +231,7 @@ Eggs are the score. Days survived come second.
 * **He comes on day 4.** After that he comes on about 60% of days, or 25% once she has mated. He waits for a gap between hunters, and tries again if one scares him off before they mate.
 * **His sign is a long shiver, then a rest,** about 1.4 seconds of each. Portia's beat is even. From the leaf he is only felt.
 * **Let him come:** keep still at the center. She is in the open for about 11 seconds.
-* **Eat him:** click him once he is close, before or after mating. It is worth 12 energy.
-* **Drive him off:** shake the web.
+* **Eat him:** click him, near or far, before or after mating. She runs after him, and he is worth 12 energy. He bolts when he sees her coming, but some males are warier than others. In 108 scripted hunts she caught him 101 times. Eaten before they mate, he leaves her without eggs, and another male may not come for days.
 * **Ignore him:** after 25 seconds he starts to steal stuck insects. Prey also comes more slowly while he is there.
 * **Laying:** once she has mated, click the leaf she is in at dusk to start, and again to stop. Each point of energy makes 10 eggs, and she must keep 12. After laying she can wake with as little as 25 energy, instead of 45.
 

@@ -155,7 +155,7 @@ async function main() {
   const spiralBegun = () => s.phase === BUILDING && s.cursor < T() && web.kind(s.cursor) === SPIRAL, apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   /** Portia is on the web, and whether she can be seen or only felt. */
   const stalking = () => active() && (q.state === STALKING || q.state === CROUCHING), seen = () => inside < 0.5 || Math.hypot(q.x - home[0], q.y - home[1]) < 0.5;
-  /** The male is on the web. She can bite him only once he is close. */
+  /** The male is on the web. */
   const wooing = () => active() && he.state !== ABSENT, heSeen = () => inside < 0.5, heNear = () => Math.hypot(he.x - w.x, he.y - w.y) < 0.25 && !w.hanging, canLay = () => (s.phase === DUSK || s.waned > 0) && s.mated && hidden() && !s.load;
   let joltAt = -1e9, joltSpot = [0, 0], touch = false, lastClick = { at: -1e9, type: "", slot: NONE }, wantTip = "";
   /** What the pointer is over: an insect, her, her leaf, the center, torn silk, or the web. */
@@ -186,7 +186,6 @@ async function main() {
   const tell = (what, slot, quietly) => obey(life.order(what, slot), quietly);
 
   function climbOrDrop() { if (w.stay) return tell(DO.CLIMB); if (tell(DO.DROP, 0, true)) { sound.play("drop", pan(w.x)); did("drop"); } }
-  function shakeOff() { if (s.shaking) return tell(DO.STILL, 0, true); if (!tell(DO.SHAKE, 0, true)) say(w.hanging ? "She can't shake the web from her line." : "She can only shake the web from out on it."); }
   /** One tap on Portia is one jolt of the web. She wins her nerve back between them. */
   function joltHer(p) { if (tell(DO.JOLT, 0, true)) { if ((known["n-shook"] ?? 0) < 3 && now - joltAt > 3000) say(touch ? "Keep tapping!" : "Keep clicking!", 3000); joltAt = now; joltSpot = p; } else say(w.hanging ? "She can't shake the web from her line." : "She can only shake the web from out on it."); }
   canvas.onpointerdown = e => {
@@ -215,12 +214,12 @@ async function main() {
     else if ((on.type === "hub" || on.type === "her") && canEatWeb(p)) { if (tell(DO.EAT_WEB)) { did("web"); say("Taking the web down."); } }
     else if (on.type === "hub") { if (s.doing !== DO.EAT_WEB && tell(DO.HUB)) did("hub"); }
     else if (on.type === "her") { if (s.doing === DO.EAT_WEB) return; if (w.stay) { if (tell(DO.CLIMB)) did("climb"); } else if (s.load) { if (s.doing !== DO.EAT && tell(DO.EAT)) did("eatload"); } else climbOrDrop(); }
-    else if (on.type === "male") { if (heNear()) tell(DO.BITE_HIM, 0, true); else shakeOff(); }
+    else if (on.type === "male") { if (s.doing !== DO.BITE_HIM) tell(DO.BITE_HIM, 0, true); }
     else { obey(life.go(...p)); if (on.type === "lure") did("send"); }
   };
   canvas.onpointermove = e => { const p = pointer = point(e); scene.look(p[0] / 3, p[1] / 2); };
-  /** She stops shaking once whatever she was shaking off has gone. */
-  function settle() { if (s.phase !== BUILDING && fast) fast = false; if (s.shaking && !stalking() && !(wooing() && he.state !== FLEEING)) tell(DO.STILL, 0, true); }
+  /** She stops shaking once Portia has gone. */
+  function settle() { if (s.phase !== BUILDING && fast) fast = false; if (s.shaking && !stalking()) tell(DO.STILL, 0, true); }
   canvas.onpointerleave = () => { pointer = null; }; canvas.oncontextmenu = e => e.preventDefault();
   document.addEventListener("keydown", e => {
     if (e.metaKey || e.ctrlKey || e.altKey || !playing || e.target.matches?.("input, button, summary")) return;
@@ -240,7 +239,7 @@ async function main() {
       else ok = wasp ? show("Wasp: slow to wrap", [["", "click to wrap it"]], true) : show(title, [["catch", blind ? "click to catch it" : subdue(b.kind) === DO.WRAP ? "click to wrap it" : "click to bite and wrap it"]]);
     } else if (on) {
       const p = pointer; if (on.type === "leaf") ok = s.phase === BUILDING ? show("", [["", "click to stop building here"]]) : s.doing === DO.LAY ? show("", [["", "click to stop laying"]]) : hidden() && canLay() && !s.eggs ? show("", [["", "click to lay eggs"]]) : s.phase === DUSK && hidden() ? s.last < 0 && show("", [["", "click to sleep"]]) : parcel() ? show("", [["carryhome", "click to carry it home"]]) : !hidden() && show("", [["hide", "click to hide"]]);
-      else if (on.type === "shiver") ok = show("Something shivering", [["send", "click to send her"]]); else if (on.type === "male") ok = heNear() ? show("A male", [["", s.mated ? "click to eat him" : "keep still to mate, or click to eat him"]]) : show("A male", [["", s.mated ? "click to shake him off" : "wait still at the center to let him come, or click to shake him off"]]); else if (on.type === "lure") ok = show(FEELS[q.guise], [["send", "click to send her"]]); else if (on.type === "portia") ok = show("Portia", [["", "keep clicking to shake it off"]], true);
+      else if (on.type === "shiver") ok = show("Something shivering", [["send", "click to send her"]]); else if (on.type === "male") ok = s.doing === DO.BITE_HIM ? show("A male", []) : show("A male", [["", s.mated ? "click to eat him" : heNear() ? "keep still to mate, or click to eat him" : "wait still at the center to mate, or click to eat him"]]); else if (on.type === "lure") ok = show(FEELS[q.guise], [["send", "click to send her"]]); else if (on.type === "portia") ok = show("Portia", [["", "keep clicking to shake it off"]], true);
       else if (canEatWeb(p)) ok = show("", [["", "click to eat the web"]]); else if (on.type === "hub") ok = show("", [["hub", "click to wait here"]]);
       else if (on.type === "her") ok = w.stay ? show("", [["climb", "click to climb back"]]) : s.load ? show("", [["eatload", "click to eat now"]]) : !hidden() && show("", [["drop", "click to drop"]]);
       else if (on.type === "torn") ok = show("", [["mend", "click to mend"]]); else if (on.type === "build") ok = show("", [["faster", fast ? "click to slow down" : "click to build faster"]]);
@@ -276,6 +275,7 @@ async function main() {
     if (s.mated && !was.mated) say("They have mated. She can lay eggs in her leaf at dusk. He's still within her reach.", 5000);
     if (he.stolen > (wasHe.stolen ?? 0)) say("The male stole her catch.");
     if (s.supper > (was.supper ?? 0)) { pops.push({ x: w.x, y: w.y - 0.15, text: "+12", from: now }); sound.play("nip", at); say("She ate him."); }
+    else if (was.doing === DO.BITE_HIM && s.doing !== DO.BITE_HIM && he.state === ABSENT) say("He got away.");
     wasHe = { ...he };
     if (s.stunned > was.stunned) { sound.play("sting", at); say("Stung! Wrap a wasp before you bite it.", 4500); }
     { const k = s.slot === NONE ? 0 : winding(life.prey(s.slot).kind); if (k > 0 && Math.floor(s.work / 26) !== Math.floor(was.work / 26)) sound.play("wind", k, at); }
