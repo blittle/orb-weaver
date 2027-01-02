@@ -12,6 +12,7 @@ const CHORDS = [D, G, F, A, G, A, D, B, G, A, D, A];
 /** Play it all from now. `count` is how many young there are: a bigger family sparkles more. */
 export function playSpring(ctx, { dry, wet, noise }, count = 40) {
   const from = ctx.currentTime + 0.06, out = ctx.createGain(), room = ctx.createGain(), sources = [];
+  out.gain.value = 0.35; // gentle, like every other note in the game
   out.connect(dry); out.connect(room).connect(wet); room.gain.value = 0.75;
   // A soft echo in time with the tune.
   const echo = ctx.createDelay(1), back = ctx.createGain(), send = ctx.createGain(); echo.delayTime.value = STEP * 3; back.gain.value = 0.32; send.gain.value = 0.30; send.connect(echo).connect(back).connect(echo); echo.connect(out);

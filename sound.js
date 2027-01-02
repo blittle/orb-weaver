@@ -50,7 +50,7 @@ export function makeSounds(ctx, real = {}) {
     envelope(v.gain, t, level, 0.003, decay); s.connect(v); s.start(t); s.stop(t + decay + 0.05);
   }
   /** The musical notes sit under the sounds of the web itself, at this share of a pluck's level. */
-  const NOTES = 0.6, tone = (freq, how = {}) => pluck(freq, { ...how, level: (how.level ?? 0.3) * NOTES });
+  const NOTES = 0.1, tone = (freq, how = {}) => pluck(freq, { ...how, level: (how.level ?? 0.3) * NOTES });
   function hiss(type, from, to, { pan = 0, level = 0.2, attack = 0.004, decay = 0.1, q = 0.8, delay = 0 } = {}) {
     const t = when(delay), s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), v = voice(pan); s.buffer = noise; s.loop = true; f.type = type; f.Q.value = q;
     f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + attack + decay);
@@ -125,9 +125,9 @@ export function makeSounds(ctx, real = {}) {
     load: pan => { tone(note(5), { pan, level: 0.36, decay: 0.5 }); hiss("bandpass", 1800, 900, { pan, level: 0.07, decay: 0.05 }); },
     unload: pan => tone(note(2), { pan, level: 0.28, decay: 0.4 }),
     refuse: () => thump(150, 95, { level: 0.3, decay: 0.16 }),
-    fling: (kind, pan) => { pluck([165, 123, 82][kind], { pan, level: 0.4, decay: 0.7 }); hiss("bandpass", 500, [3200, 2200, 1300][kind], { pan, level: 0.22, attack: 0.03, decay: 0.16 }); },
+    fling: (kind, pan) => { tone([165, 123, 82][kind], { pan, level: 0.6, decay: 0.7 }); hiss("bandpass", 500, [3200, 2200, 1300][kind], { pan, level: 0.22, attack: 0.03, decay: 0.16 }); },
     /** A bug hitting silk. The web twangs, and heavy bugs thud. */
-    hit: (kind, pan, force) => { pluck([330, 196, 98][kind], { pan, level: [0.2, 0.3, 0.45][kind] * force, decay: 0.8 }); thump([210, 150, 105][kind], [120, 70, 42][kind], { pan, level: [0.08, 0.28, 0.7][kind] * force, decay: [0.07, 0.14, 0.3][kind] }); },
+    hit: (kind, pan, force) => { tone([330, 196, 98][kind], { pan, level: [0.4, 0.6, 0.9][kind] * force, decay: 0.8 }); thump([210, 150, 105][kind], [120, 70, 42][kind], { pan, level: [0.05, 0.12, 0.25][kind] * force, decay: [0.07, 0.14, 0.3][kind] }); },
     /** One or more threads breaking at the same moment. */
     snap: (count, pan) => {
       const big = Math.min(1, count / 8);
@@ -140,18 +140,18 @@ export function makeSounds(ctx, real = {}) {
     wind: (part, pan) => { hiss("bandpass", 2600, 1500, { pan, level: 0.10, attack: 0.01, decay: 0.05, q: 2 }); tone(note(4 + part * 4), { pan, level: 0.14, decay: 0.16 }); },
     wrapped: (kind, pan) => [[7, 9], [5, 7, 9], [3, 5, 7, 10]][kind].forEach((n, i) => tone(note(n), { pan, level: 0.3, decay: 0.6, delay: i * 0.07 })),
     /** A tremor felt through the signal thread, never the insect itself: light and quick, or slow and heavy. */
-    feel: (kind, pan) => { const f = [262, 175, 62, 110, 62][kind]; kind === 2 || kind === 4 ? thump(f, f * 0.62, { pan, level: 0.55, decay: 0.34 }) : pluck(f, { pan, level: [0.10, 0.17, 0, 0.2][kind], decay: 0.22 }); },
+    feel: (kind, pan) => { const f = [262, 175, 62, 110, 62][kind]; kind === 2 || kind === 4 ? thump(f, f * 0.62, { pan, level: 0.10, decay: 0.34 }) : pluck(f, { pan, level: [0.03, 0.045, 0, 0.05][kind], decay: 0.22 }); },
     nip: pan => { hiss("bandpass", 2400, 900, { pan, level: 0.20, attack: 0.002, decay: 0.045, q: 1.5 }); thump(190, 110, { pan, level: 0.16, decay: 0.07 }); },
     munch: pan => hiss("bandpass", 900 + Math.random() * 700, 500, { pan, level: 0.07, attack: 0.008, decay: 0.06, q: 1.2 }),
     sting: pan => { hiss("highpass", 5200, 1800, { pan, level: 0.4, attack: 0.001, decay: 0.16 }); thump(240, 60, { pan, level: 0.6, decay: 0.3 }); },
     /** Portia gathers herself: a dry rustle and a rising thrum. */
-    crouch: pan => { hiss("bandpass", 900, 3400, { pan, level: 0.34, attack: 0.25, decay: 0.35, q: 1.4 }); for (let i = 0; i < 6; i++) pluck(150 + i * 22, { pan, level: 0.10 + i * 0.03, decay: 0.10, delay: i * 0.085 }); },
+    crouch: pan => { hiss("bandpass", 900, 3400, { pan, level: 0.34, attack: 0.25, decay: 0.35, q: 1.4 }); for (let i = 0; i < 6; i++) pluck(150 + i * 22, { pan, level: 0.03 + i * 0.008, decay: 0.10, delay: i * 0.085 }); },
     /** A courting male: a soft, quick shiver that swells and dies away. */
-    court: (pan, near = 1) => { for (let i = 0; i < 16; i++) pluck(205 + 9 * (i % 2), { pan, level: 0.10 * near * Math.sin((i + 1) / 17 * Math.PI), decay: 0.09, delay: i * 0.085 }); },
+    court: (pan, near = 1) => { for (let i = 0; i < 16; i++) pluck(205 + 9 * (i % 2), { pan, level: 0.04 * near * Math.sin((i + 1) / 17 * Math.PI), decay: 0.09, delay: i * 0.085 }); },
     drop: pan => { hiss("bandpass", 1400, 420, { pan, level: 0.16, attack: 0.05, decay: 0.3 }); tone(note(1), { pan, level: 0.3, decay: 0.9, delay: 0.42 }); },
     lay: pan => tone(note(5 + Math.random() * 5), { pan, level: 0.045, decay: 0.14 }),
     /** Frost creaking and ticking as it grows. */
-    ice: (pan, near) => { hiss("highpass", 5200, 7800, { pan, level: 0.035 + 0.05 * near, attack: 0.002, decay: 0.05 + 0.10 * near }); pluck(1500 + Math.random() * 1700, { pan, level: 0.03 + 0.04 * near, decay: 0.10 }); },
+    ice: (pan, near) => { hiss("highpass", 5200, 7800, { pan, level: 0.035 + 0.05 * near, attack: 0.002, decay: 0.05 + 0.10 * near }); pluck(1500 + Math.random() * 1700, { pan, level: 0.01 + 0.012 * near, decay: 0.10 }); },
     /** Dry feet on bark. */
     scrape: (pan, near) => hiss("bandpass", 1700, 900, { pan, level: 0.10 * near, attack: 0.03, decay: 0.12, q: 1.2 }),
     shiver: pan => tone(note(2), { pan, level: 0.10, decay: 0.16 }),
